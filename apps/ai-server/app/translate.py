@@ -3,7 +3,7 @@ import json
 
 from .jobs import Job
 from .langs import lang_name
-from .ollama_client import ollama
+from . import engine
 
 BATCH = 20
 
@@ -26,18 +26,19 @@ async def _translate_batch(job: Job, texts: list[str], source: str, target: str)
         'Return JSON only: {"translations": ["..."]}\n'
         f"Items: {json.dumps(texts, ensure_ascii=False)}"
     )
-    data = await ollama.chat_json(prompt, on_token=job.add_token, on_notice=job.set_notice)
+    data = await engine.chat_json(job, prompt, role="translator")
     tr = data.get("translations")
     if isinstance(tr, list) and len(tr) == len(texts) and all(isinstance(t, str) for t in tr):
         return tr
 
     result = []
     for text in texts:
-        one = await ollama.chat_json(
+        one = await engine.chat_json(
+            job,
             f"Translate the following text from {src} into natural {tgt}.\n"
             'Return JSON only: {"translation": "..."}\n'
             f"Text: {json.dumps(text, ensure_ascii=False)}",
-            on_token=job.add_token, on_notice=job.set_notice,
+            role="translator",
         )
         result.append(str(one.get("translation", text)))
     return result

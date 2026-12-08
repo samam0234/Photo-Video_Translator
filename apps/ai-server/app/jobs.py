@@ -28,6 +28,7 @@ class Job:
     file_name: str
     source_lang: str
     target_lang: str
+    mode: str = "local"  # local | online (online 은 API 가 끊기면 로컬로 자동 전환)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "queued"  # queued | running | done | failed
     stage: str = "queued"
@@ -35,6 +36,8 @@ class Job:
     progress: tuple[int, int] | None = None
     tokens: int = 0  # 모델이 지금까지 생성한 토큰 수 (진행 중임을 보여줌)
     notice: str | None = None  # 진행 중 안내 (예: Ollama 재연결 대기)
+    fallback: dict | None = None  # 온라인 → 로컬 전환 기록 {from, to, reason, at}
+    engines: dict = field(default_factory=dict)  # 실제 처리한 엔진 {"recognizer": ..., "translator": ...}
     created_at: str = field(default_factory=_now_iso)
     started_at: str | None = None
     finished_at: str | None = None
@@ -59,6 +62,11 @@ class Job:
     def set_notice(self, text: str | None):
         self.notice = text
 
+    def switch_to_local(self, reason: str):
+        """온라인 API 가 끊겼을 때 호출 — 이후 이 작업은 끝까지 로컬 LLM 으로 처리한다."""
+        if self.fallback is None:
+            self.fallback = {"from": "online", "to": "local", "reason": reason, "at": _now_iso()}
+
     def add_file(self, name: str, label: str, mime: str):
         path = self.dir / name
         self.files.append({"name": name, "label": label, "mime": mime, "size": path.stat().st_size})
@@ -73,6 +81,8 @@ class Job:
             "fileName": self.file_name,
             "sourceLang": self.source_lang,
             "targetLang": self.target_lang,
+            "mode": self.mode,
+            "fallback": self.fallback,
             "status": self.status,
             "stage": self.stage,
             "stageLabel": self.stage_label,

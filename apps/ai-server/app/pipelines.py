@@ -9,11 +9,9 @@ from . import media
 from .config import settings
 from .jobs import Job
 from .langs import font_for, lang_name
-from .ollama_client import ollama
+from . import engine
 from .render import TextBox, refine_box, render_translated
 from .translate import translate_texts
-
-MODEL_TAG = f"ollama:{settings.local_model}"
 
 OCR_PROMPT = (
     "You are an OCR engine. Find every separate piece of text in the image (signs, labels, lines, captions).\n"
@@ -40,7 +38,10 @@ def _result(job: Job, source_lang: str, original: str, translated: str, segments
         "originalText": original,
         "translatedText": translated,
         "segments": segments,
-        "provider": {"recognizer": MODEL_TAG, "translator": MODEL_TAG},
+        "provider": {
+            "recognizer": job.engines.get("recognizer", engine.LOCAL_TAG),
+            "translator": job.engines.get("translator", engine.LOCAL_TAG),
+        },
         "mock": False,
         "createdAt": job.created_at,
     }
@@ -63,8 +64,8 @@ async def image_pipeline(job: Job):
     buf = io.BytesIO()
     send.save(buf, "PNG")  # JPEG 로 보내면 좌표가 크게 틀리는 경우가 확인됨 → PNG 사용
 
-    job.set_stage("ocr", f"글자 인식 중 ({settings.local_model})")
-    data = await ollama.chat_json(OCR_PROMPT, media=[buf.getvalue()], on_token=job.add_token, on_notice=job.set_notice)
+    job.set_stage("ocr", f"글자 인식 중 ({engine.label(job)})")
+    data = await engine.chat_json(job, OCR_PROMPT, media=[buf.getvalue()], role="recognizer")
     blocks = []
     for b in data.get("blocks") or []:
         text, box = str(b.get("text", "")).strip(), b.get("box_2d")
@@ -119,10 +120,10 @@ async def video_pipeline(job: Job):
     segs: list[tuple[float, float, str]] = []
     langs: list[str] = []
     for i, (s, e) in enumerate(chunks, 1):
-        job.set_stage("stt", f"음성 인식 중 ({settings.local_model})", i, len(chunks))
+        job.set_stage("stt", f"음성 인식 중 ({engine.label(job)})", i, len(chunks))
         piece = job.dir / "chunk.wav"
         await asyncio.to_thread(media.slice_wav, wav, piece, s, e)
-        data = await ollama.chat_json(_stt_prompt(job.source_lang), media=[piece.read_bytes()], on_token=job.add_token, on_notice=job.set_notice)
+        data = await engine.chat_json(job, _stt_prompt(job.source_lang), media=[piece.read_bytes()], role="recognizer")
         text = str(data.get("text") or "").strip()
         if text:
             segs.append((s, e, text))
