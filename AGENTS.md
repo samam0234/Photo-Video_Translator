@@ -1,0 +1,91 @@
+# AGENTS.md — 공유 규칙 (SSOT, 단일 출처)
+
+모든 AI 에이전트(Claude, Codex, Cursor, Gemini 등)와 사람 기여자는 작업 시작 전 이 파일을 읽는다.
+에이전트별 파일(`CLAUDE.md`, `.AI_Handover/.<Agent>/`)은 이 파일을 **가리키기만** 하고 규칙을 복사하지 않는다.
+
+- 프로젝트 배경·기능: `기획서_사진영상번역기.md`, `PhotoVideoTranslator_인수인계.md`
+- 문서 목차: `Docs/README.md`
+- Next.js 앱 전용 주의사항: `apps/web/AGENTS.md` (Next.js 16 은 학습 데이터와 API 가 다를 수 있음 → `node_modules/next/dist/docs/` 확인)
+
+---
+
+## 1. 프로젝트 구조
+
+```
+/                       루트: 규칙·필수 파일·편의 스크립트(package.json)
+├── apps/web/           Next.js 16 (App Router) — 프론트엔드 + 백엔드(Route Handlers)
+├── apps/ai-server/     Python 3.12 + FastAPI — AI 서버 (Ollama gemma4:e4b, ffmpeg, Pillow)
+├── .AI_Handover/       에이전트별 전용 메모
+└── Docs/               설계·계획·기록 문서
+```
+
+## 2. 백엔드 전환 정책 (필수·예외 없음)
+
+1. 백엔드는 **Next.js Route Handlers** 로만 구현한다.
+2. 사용자가 **"이거 백엔드를 nest.js/Spring Boot로 변경할꺼다"** 라고 명시한 순간에만 메인 백엔드를 분리한다. 그 전에는 별도 백엔드 서버를 만들지 않는다.
+3. 분리 후 Next.js 에는 간단한 서버 구조(인증 확인·모드 가드·요청 전달·단순 조회)만 남기고, 복잡한 로직은 메인 백엔드로 옮긴다.
+4. 분리에 대비해 지금부터:
+   - 요청/응답 형식은 `apps/web/src/shared/contracts.ts` 에만 정의
+   - 비즈니스 로직은 `apps/web/src/server/services/` 에만 작성 (Route Handler 에 직접 쓰지 않음)
+   - Route Handler 는 `routeToBackend()` 를 거쳐 처리
+   - 프론트엔드는 `src/lib/api-client.ts` 로 `/api/*` 만 호출
+5. 상세: `Docs/Architecture/backend-split-policy.md`
+
+## 2-1. AI 서버 정책 (필수·예외 없음)
+
+1. AI 처리(글자 인식·음성 인식·번역·결과 파일 생성)는 **FastAPI AI 서버 `apps/ai-server`** 에서만 한다. Next.js 는 `AI_SERVER_URL` 로 요청만 전달하고, 브라우저는 AI 서버를 직접 부르지 않는다.
+2. 로컬 모드 = Ollama **`gemma4:e4b`**. 온라인 모드(클라우드 API)는 **작업 보류** — 사용자 지시 전에는 구현하지 않는다.
+3. **로컬 LLM 은 작업이 끝날 때까지 무제한 실행한다.**
+   - Ollama 호출에 timeout 을 넣지 않는다 (`httpx.AsyncClient(timeout=None)`), `keep_alive: -1`.
+   - Ollama 연결 끊김·5xx 는 작업 실패가 아니라 **무한 재시도**(대기 최대 30초 간격).
+   - 처리는 작업(Job) 방식: 생성 → 조회 → 다운로드. 요청 하나로 끝까지 기다리는 동기 API 를 만들지 않는다.
+   - 화면은 완료/실패까지 조회를 멈추지 않는다.
+4. 상태 확인(health)용 호출만 짧은 제한 시간(3초)을 허용한다.
+5. 상세: `Docs/Architecture/ai-server.md`
+
+## 3. 모드·보안 (필수·예외 없음)
+
+- 온라인 전용 기능(클라우드 AI, 동기화)은 **인터넷 연결 + 로그인 확인 후에만** 실행한다. 로컬 모드에서는 절대 호출하지 않는다. (`server/guards/mode-guard.ts`)
+- API 키는 클라이언트에 노출하지 않는다. `NEXT_PUBLIC_` 접두사로 비밀 값을 넣지 않는다. 서버 설정은 `server/config/env.ts` 에서만 읽는다.
+- `.env*` 실제 값 파일은 커밋하지 않는다. 예시는 `apps/web/.env.example`.
+
+## 4. Git 규칙 (필수·예외 없음)
+
+- 작업은 **`feature/*` 브랜치**에서만. `develop`, `main` 은 병합 전용, 병합은 `--no-ff`.
+- 브랜치 하나 끝날 때마다 병합하지 않는다. 사용자 명시적 지시가 있을 때만 한 번에 총 병합하고, 병합 기록도 그때 작성한다.
+- 커밋 메시지: `type(scope): 한국어 요약` + 한국어 본문. type/scope 는 영어.
+  - 예: `feat(ocr): 이미지 OCR 및 번역 API 연동 구현`
+- 커밋 기록: `Docs/branchs/commits/YYMMDD_HHMM_[커밋ID7]_[작성자]_[브랜치명].md` (템플릿 `Docs/branchs/commits/_template.md`)
+  - 순서: 작업 커밋 → 그 커밋 ID 로 기록 파일 작성 → `docs(commits): …` 로 커밋
+- 다음은 **사용자 명시적 지시가 있을 때만**: `git push`, 병합, 파일/브랜치 삭제, 기존 파일 덮어쓰기(force). 한 번의 승인을 다른 상황에 확장하지 않는다. `push --force`, `reset --hard` 는 사실상 금지.
+
+## 5. 문서 갱신 (필수·예외 없음)
+
+작업할 때마다 관련 `Docs/` 문서를 함께 갱신한다.
+
+| 작업 | 갱신할 문서 |
+|------|-------------|
+| 구조·API 변경 | `Docs/Architecture/` |
+| 할 일·우선순위 변경 | `Docs/plan/roadmap.md` |
+| 오류·실행 문제 | `Docs/find_debug/YYYY-MM-DD.md` |
+| 검증 결과 | `Docs/vaildates/` |
+| 실행 방법 변경 | `Docs/guidance/run-guide.md`, `README.md` |
+| 새 용어 등장 | `Docs/trainings/glossary.md` |
+
+## 6. 실행·검증 명령 (루트에서)
+
+```powershell
+npm run ai:setup   # 최초 1회: AI 서버 가상환경(.venv) 생성 + 패키지 설치
+npm run ai         # AI 서버 http://127.0.0.1:8000 (API 문서 /docs) — Ollama 실행 필요
+npm run dev        # 개발 서버 http://localhost:3000
+npm run build      # 프로덕션 빌드 (타입 생성 포함)
+npm run lint
+npm run typecheck  # build 또는 dev 를 한 번 실행한 뒤에 사용 (Next 가 타입을 생성함)
+```
+
+> 폴더 경로에 `&` 가 있어 `npx next`, `node_modules/.bin/*` 는 Windows 에서 실패한다. 스크립트는 `node node_modules/...` 로 실행하도록 되어 있으니 그대로 사용한다.
+
+## 7. 기타
+
+- 필수 규칙은 "필수·예외 없음"으로 강도를 명시한다.
+- 역할 분리 위반 금지: UI 컴포넌트에서 서버 코드(`src/server/**`)를 import 하지 않는다.
