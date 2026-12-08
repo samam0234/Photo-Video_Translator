@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <title>Photo Video Translator</title>
+    <style>
+      :root { color-scheme: light dark; --accent: #2563eb; --muted: #6b7280; --bad: #dc2626; }
+      body { margin: 0; font-family: "Malgun Gothic", "Segoe UI", sans-serif; display: grid; place-items: center; min-height: 100vh; }
+      main { width: min(560px, 90vw); }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .sub { color: var(--muted); font-size: 13px; margin: 0 0 24px; }
+      #status { font-size: 15px; min-height: 1.4em; }
+      #status.error { color: var(--bad); }
+      .bar { height: 8px; background: #8883; border-radius: 99px; overflow: hidden; margin: 12px 0 6px; }
+      .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+      #detail { color: var(--muted); font-size: 12px; min-height: 1.2em; }
+      #folder { display: none; margin-top: 20px; padding: 14px; border: 1px solid #8885; border-radius: 10px; font-size: 13px; }
+      #folder ul { color: var(--muted); padding-left: 18px; }
+      button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+      .link { background: none; color: var(--muted); text-decoration: underline; padding: 0; font-size: 12px; margin-top: 24px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Photo Video Translator</h1>
+      <p class="sub">사진·영상 번역기 — 로컬 AI(gemma4:e4b) 내장, 인터넷 없이 동작</p>
+      <div id="status">시작하는 중…</div>
+      <div class="bar"><div id="fill"></div></div>
+      <div id="detail"></div>
+      <div id="folder">
+        <p id="folder-msg"></p>
+        <p>찾아본 폴더:</p>
+        <ul id="searched"></ul>
+        <button id="choose">팩 폴더 선택…</button>
+      </div>
+      <button class="link" id="logs">로그 폴더 열기</button>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const gb = (n) => (n / 1e9).toFixed(2) + "GB";
+      window.pvt.onStatus(({ text, error }) => {
+        $("status").textContent = text;
+        $("status").className = error ? "error" : "";
+      });
+      window.pvt.onProgress(({ label, done, total }) => {
+        $("status").textContent = label + "…";
+        $("status").className = "";
+        $("folder").style.display = "none";
+        $("fill").style.width = (total ? (done / total) * 100 : 0) + "%";
+        $("detail").textContent = `${gb(done)} / ${gb(total)} (${Math.floor((done / total) * 100)}%)`;
+      });
+      window.pvt.onNeedFolder(({ message, searched }) => {
+        $("folder").style.display = "block";
+        $("folder-msg").textContent = message;
+        $("searched").innerHTML = "";
+        for (const d of searched) {
+          const li = document.createElement("li");
+          li.textContent = d;
+          $("searched").appendChild(li);
+        }
+      });
+      $("choose").onclick = () => window.pvt.chooseFolder();
+      $("logs").onclick = () => window.pvt.openLogs();
+    </script>
+  </body>
+</html>

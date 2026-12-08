@@ -44,6 +44,7 @@ npm run dev
 | `npm run dev` | 웹 개발 서버 |
 | `npm run build` / `npm start` | 웹 프로덕션 빌드 / 실행 |
 | `npm run lint` / `npm run typecheck` | 코드 검사 |
+| `npm run desktop:dist` / `npm run desktop:packs` | 데스크톱 앱 설치 파일 / 런타임·모델 팩 (로컬 LLM 내장, `Docs/guidance/run-guide.md` §5) |
 
 환경변수 예시: `apps/web/.env.example`, `apps/ai-server/.env.example`
 
