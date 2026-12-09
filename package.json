@@ -1,0 +1,18 @@
+{
+  "name": "photo-video-translator",
+  "private": true,
+  "description": "사진·영상 음성/텍스트 번역기 (루트: 실행 편의 스크립트)",
+  "scripts": {
+    "dev": "npm run dev --prefix apps/web",
+    "ai": "apps\\ai-server\\.venv\\Scripts\\python -m uvicorn app.main:app --app-dir apps/ai-server --host 127.0.0.1 --port 8000",
+    "ai:setup": "py -3.12 -m venv apps/ai-server/.venv && apps\\ai-server\\.venv\\Scripts\\python -m pip install -r apps/ai-server/requirements.txt",
+    "build": "npm run build --prefix apps/web",
+    "start": "npm run start --prefix apps/web",
+    "lint": "npm run lint --prefix apps/web",
+    "typecheck": "npm run typecheck --prefix apps/web",
+    "desktop": "npm start --prefix apps/desktop",
+    "desktop:dir": "npm run dist:dir --prefix apps/desktop",
+    "desktop:dist": "npm run dist --prefix apps/desktop",
+    "desktop:packs": "npm run packs --prefix apps/desktop"
+  }
+}

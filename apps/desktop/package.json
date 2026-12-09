@@ -1,0 +1,59 @@
+{
+  "name": "photo-video-translator",
+  "productName": "Photo Video Translator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "사진·영상 속 텍스트와 음성을 번역하는 데스크톱 앱 (로컬 LLM 내장)",
+  "author": "Photo & Video Translator",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "node node_modules/electron/cli.js .",
+    "stage": "node scripts/build.mjs stage",
+    "dist:dir": "node scripts/build.mjs dir",
+    "dist": "node scripts/build.mjs installer",
+    "packs": "node scripts/build.mjs packs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.photovideotranslator.desktop",
+    "productName": "Photo Video Translator",
+    "executableName": "PhotoVideoTranslator",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "setup.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "stage/ai-server",
+        "to": "ai-server",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "installer.nsh",
+      "artifactName": "PhotoVideoTranslator-Setup-${version}.exe",
+      "shortcutName": "Photo Video Translator"
+    },
+    "afterPack": "scripts/after-pack.cjs"
+  }
+}
