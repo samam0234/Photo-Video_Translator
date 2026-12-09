@@ -5,13 +5,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 if (location.protocol === "file:") {
   contextBridge.exposeInMainWorld("pvt", {
     onStatus: (fn) => ipcRenderer.on("status", (_e, v) => fn(v)),
-    onProgress: (fn) => ipcRenderer.on("progress", (_e, v) => fn(v)),
-    onNeedFolder: (fn) => ipcRenderer.on("need-folder", (_e, v) => fn(v)),
-    chooseFolder: async () => {
-      const dir = await ipcRenderer.invoke("choose-folder");
-      if (dir) ipcRenderer.send("folder-chosen", dir);
-      return dir;
-    },
     openLogs: () => ipcRenderer.send("open-logs"),
   });
 }

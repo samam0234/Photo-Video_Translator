@@ -34,15 +34,15 @@
 ## 2-1. AI 서버 정책 (필수·예외 없음)
 
 1. AI 처리(글자 인식·음성 인식·번역·결과 파일 생성)는 **FastAPI AI 서버 `apps/ai-server`** 에서만 한다. Next.js 는 `AI_SERVER_URL` 로 요청만 전달하고, 브라우저는 AI 서버를 직접 부르지 않는다.
-2. 로컬 모드 = Ollama **`gemma4:e4b`**. 온라인 모드(클라우드 API)는 **작업 보류** — 사용자 지시 전에는 구현하지 않는다.
-3. **로컬 LLM 은 작업이 끝날 때까지 무제한 실행한다.**
+2. **모드 정의 (2026-12-09 사용자 결정)**: 로컬·글로벌 모두 인터넷이 필요하고 클라우드 API 로 처리한다. 차이는 **저장 위치**다 — 로컬 = 기록이 사용자 기기 안에만 저장되어 개인 맞춤 학습만 함, 글로벌 = DB 에 저장되어 운영자가 열람. 타 플랫폼 검색·크롤링은 하지 않는다. 클라우드 API 연동(제공자·키·비용 한도)은 **작업 보류** — 사용자 지시 전에는 구현하지 않는다. 그 전까지 `gemma4:e4b`(Ollama, 사용자가 직접 설치·실행)는 **개발용 임시 엔진**으로만 쓴다.
+3. **임시 엔진(Ollama)은 작업이 끝날 때까지 무제한 실행한다.**
    - Ollama 호출에 timeout 을 넣지 않는다 (`httpx.AsyncClient(timeout=None)`), `keep_alive: -1`.
    - Ollama 연결 끊김·5xx 는 작업 실패가 아니라 **무한 재시도**(대기 최대 30초 간격).
    - 처리는 작업(Job) 방식: 생성 → 조회 → 다운로드. 요청 하나로 끝까지 기다리는 동기 API 를 만들지 않는다.
    - 화면은 완료/실패까지 조회를 멈추지 않는다.
 4. 상태 확인(health)용 호출만 짧은 제한 시간(3초)을 허용한다.
 5. **온라인 → 로컬 자동 전환**: 온라인 모드에서 클라우드 API 가 끊기거나 실패하면 작업을 실패시키지 않고 로컬 LLM 으로 전환해 끝까지 처리한다. 모든 인식·번역 호출은 `app/engine.py` 를 거친다 (Ollama·클라우드를 파이프라인에서 직접 부르지 않음). 클라우드 호출에는 전환을 위한 시간 제한을 둔다. 로컬 모드는 클라우드를 절대 호출하지 않는다.
-6. **데스크톱 앱은 로컬 LLM 을 내장한다** (Ollama 실행 파일 + 모델). 배포는 **방식 A** — 설치 파일 + 런타임 팩 + 모델 팩(1900MiB 조각, `app/packs.py`). 모델 팩에는 `manifests-v2` 변형 목록을 반드시 포함한다(없으면 이미지 인식이 깨짐). AI 서버는 `OLLAMA_BIN` 이 있으면 내장 Ollama 를 실행·감시·재실행한다. 상세: `Docs/Architecture/desktop-bundle.md`
+6. **데스크톱 앱은 로컬 LLM 을 내장하지 않는다 (필수·예외 없음)** — 용량(약 13GB)과 사용자 PC 사양 문제로 방식 A(런타임 팩+모델 팩)를 취소했다. 팩 도구·내장 Ollama 실행 코드는 제거됨. 앱은 가벼운 껍데기(웹+AI 서버)만 포함한다. 상세: `Docs/Architecture/desktop-bundle.md`
 7. 상세: `Docs/Architecture/ai-server.md`
 
 ## 3. 모드·보안 (필수·예외 없음)
@@ -87,7 +87,6 @@ npm run lint
 npm run typecheck  # build 또는 dev 를 한 번 실행한 뒤에 사용 (Next 가 타입을 생성함)
 npm run desktop:dir    # 데스크톱 앱 실행 폴더 (apps/desktop/dist/win-unpacked) — 최초 1회 npm install --prefix apps/desktop
 npm run desktop:dist   # 데스크톱 앱 설치 파일 (apps/desktop/dist/release)
-npm run desktop:packs  # 런타임 팩 + 모델 팩 (배포 방식 A)
 ```
 
 > 폴더 경로에 `&` 가 있어 `npx next`, `node_modules/.bin/*` 는 Windows 에서 실패한다. 스크립트는 `node node_modules/...` 로 실행하도록 되어 있으니 그대로 사용한다.

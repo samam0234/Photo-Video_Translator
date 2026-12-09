@@ -4,7 +4,6 @@
  *   stage      웹(Next.js standalone) + AI 서버(ai-server.exe)를 apps/desktop/stage 로 모음
  *   dir        stage + 설치 없이 실행 가능한 폴더 (dist/win-unpacked)
  *   installer  stage + NSIS 설치 파일 (dist/release/PhotoVideoTranslator-Setup-<버전>.exe)
- *   packs      런타임 팩 + 모델 팩을 dist/release 에 만듦 (배포 방식 A)
  *
  * 폴더 경로에 & 가 있어 .bin 실행 파일(cmd)을 쓰지 않고 node/python 을 직접 실행한다.
  */
@@ -60,15 +59,6 @@ function builder(target) {
   run(process.execPath, [path.join(DESKTOP, "node_modules/electron-builder/cli.js"), "--win", target, "--x64"], DESKTOP);
 }
 
-function packs() {
-  const ollamaDir = process.env.OLLAMA_DIR || path.join(process.env.LOCALAPPDATA, "Programs/Ollama");
-  const model = process.env.PACK_MODEL || "gemma4:e4b";
-  fs.mkdirSync(RELEASE, { recursive: true });
-  run(PY, ["-m", "app.packs", "build-dir", ollamaDir, "--name", "ollama-runtime",
-    "--exclude", "ollama app.exe", "--exclude", "unins*", "--exclude", "app.ico", "--out", RELEASE], AI);
-  run(PY, ["-m", "app.packs", "build-model", model, "--out", RELEASE], AI);
-  console.log(`\n✔ 팩 완료: ${RELEASE}`);
-}
 
 const mode = process.argv[2];
 if (mode === "stage") stage();
@@ -83,9 +73,8 @@ else if (mode === "dir") {
   for (const f of fs.readdirSync(path.join(DESKTOP, "dist")).filter((n) => n.endsWith(".exe"))) {
     fs.copyFileSync(path.join(DESKTOP, "dist", f), path.join(RELEASE, f));
   }
-  console.log(`\n✔ 설치 파일: ${RELEASE} (팩은 npm run desktop:packs 로 같은 폴더에 만든다)`);
-} else if (mode === "packs") packs();
-else {
-  console.log("사용: node scripts/build.mjs <stage|dir|installer|packs>");
+  console.log(`\n✔ 설치 파일: ${RELEASE}`);
+} else {
+  console.log("사용: node scripts/build.mjs <stage|dir|installer>");
   process.exit(1);
 }

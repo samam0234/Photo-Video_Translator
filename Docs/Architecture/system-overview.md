@@ -14,7 +14,7 @@
                    [Ollama :11434  gemma4:e4b]     이미지/음성 인식 + 번역 (시간 제한 없음)
 ```
 
-AI 서버 상세: [ai-server.md](ai-server.md) · 앱 내장: [desktop-bundle.md](desktop-bundle.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
+AI 서버 상세: [ai-server.md](ai-server.md) · 데스크톱 앱: [desktop-bundle.md](desktop-bundle.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
 
 ## 2. Next.js 폴더 구조
 
@@ -79,4 +79,4 @@ apps/web/src
 | 인터넷이 끊기면 온라인 모드 해제 | `store/mode-store.ts` |
 | 온라인 요청 거절 (작업 보류·로그인 미구현) | `server/guards/mode-guard.ts` (401) |
 | 온라인 API 끊김 → 로컬 자동 전환 | `apps/ai-server/app/engine.py` (Next.js 는 `x-app-mode` 헤더 전달) |
-| 로컬 모드 = gemma4:e4b 만 사용, 클라우드 호출 없음 | `apps/ai-server` (Ollama 만 호출) |
+| (임시) 클라우드 연동 전까지 gemma4:e4b(Ollama) 만 사용. 최종 정의는 desktop-bundle.md §2 | `apps/ai-server` (Ollama 만 호출) |

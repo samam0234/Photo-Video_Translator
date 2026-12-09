@@ -9,7 +9,6 @@
 | 하는 일 | 이미지 글자 인식(OCR) · 음성 인식(STT) · 번역 · 결과 파일 생성 (번역 이미지, 자막, 자막 입힌 영상) |
 | 로컬 모델 | Ollama `gemma4:e4b` (이미지·음성 입력 지원, Q4_K_M, 약 9.6GB) — 한 모델이 인식과 번역을 모두 담당 |
 | 온라인 모드 | 클라우드 API — **작업 보류**. API 가 끊기면 로컬 gemma4:e4b 로 **자동 전환** (§6) |
-| 앱 내장 | `OLLAMA_BIN` 이 있으면 내장 Ollama 를 직접 실행·감시 (§7, [desktop-bundle.md](desktop-bundle.md)) |
 | 호출 주체 | Next.js(`apps/web`)만 호출. 브라우저 직접 호출 없음 |
 | 메인 백엔드와의 관계 | AI 연산 전용 서버. 나중에 Nest/Spring 메인 백엔드가 생기면 그 서버가 AI 서버를 호출 |
 
@@ -21,7 +20,6 @@
 | `app/jobs.py` | `Job`(상태·단계·진행률·토큰 수·안내 문구·결과·파일) + `JobManager`(대기열, 작업자 1개) |
 | `app/engine.py` | **모든 인식·번역 호출의 입구**. 모드에 따라 클라우드/로컬 선택, API 끊김 시 로컬 전환 |
 | `app/cloud_client.py` | 온라인 클라우드 API (작업 보류 — 지금은 항상 '사용 불가' → 로컬 전환) |
-| `app/ollama_runtime.py` | 내장 Ollama 실행·감시·재실행 (앱 내장용) |
 | `app/ollama_client.py` | Ollama `/api/chat` 스트리밍 호출. **timeout 없음**, `keep_alive:-1`, 연결 끊김 시 **무한 재시도** |
 | `app/pipelines.py` | 이미지·영상 처리 순서, 프롬프트 |
 | `app/translate.py` | 문장 목록 번역 (20개씩, 개수가 안 맞으면 한 줄씩 다시) |
@@ -94,13 +92,9 @@ Next.js 경로와의 대응: `/api/translate/{kind}` → `/jobs/{kind}`, `/api/j
 - 로컬 모드 작업은 클라우드를 절대 호출하지 않는다.
 - 현재 클라우드 API 는 보류 상태라 온라인 작업은 첫 호출에서 바로 로컬로 전환된다. 또 Next.js 의 모드 가드가 로그인 없는 온라인 요청을 401 로 막으므로, 화면에서 온라인 작업이 만들어지는 일은 아직 없다.
 
-## 7. 내장 Ollama 실행 (앱 내장 기반, v1.4)
+## 7. 내장 Ollama 실행 — 취소됨
 
-- `OLLAMA_BIN` 이 설정된 경우만 동작 (개발 환경에서는 비워 둠 → 사용자가 실행한 Ollama 사용).
-- 시작 시 `OLLAMA_URL` 에 Ollama 가 없으면 `ollama.exe serve` 실행 (`OLLAMA_HOST`, `OLLAMA_MODELS` 지정, 창 없음).
-- 5초마다 감시 → 죽으면 다시 실행 (`restarts` 증가). AI 서버 정상 종료 시 함께 종료.
-- `/health` 의 `ollama` 에 `managed, running, pid, restarts` 추가, `cloud: {configured, provider}` 추가.
-- 상세·배포 크기: [desktop-bundle.md](desktop-bundle.md)
+로컬 LLM 내장은 2026-12-09 에 취소되어 `ollama_runtime.py`·`packs.py`·`OLLAMA_BIN`·`OLLAMA_MODELS_DIR` 을 제거했다. Ollama 는 사용자가 직접 설치·실행하는 개발용 임시 엔진이다. `/health` 의 `cloud: {configured, provider}` 는 유지.
 
 ## 8. 한계 (현재)
 
