@@ -31,9 +31,9 @@
 
 | # | 작업 | 상태 | 해야 하는 일 |
 |---|------|------|-------------|
-| 3-0 | 로컬 LLM 내장 배포 방식 | ✅ A 확정 | 설치 파일 + 런타임 팩(조각 2) + 모델 팩(조각 5), 팩 도구 `app/packs.py` 완료·실제 모델로 검증 (2026-12-09) ([desktop-bundle.md](../Architecture/desktop-bundle.md)) |
-| 3-1 | Electron 패키징 | ✅ 1차 완료 | `apps/desktop`: 설치 파일 168MiB + 팩. 첫 실행 팩 설치·빈 포트·종료 정리, 설치 없이 실행 폴더로 이미지·영상 번역 검증 (2026-12-09). 실제 설치→첫 실행→제거 시험 통과. 제거 시 모델 데이터는 묻기로 처리(기본 남김). 남은 일: 코드 서명, 아이콘 ([desktop-bundle.md](../Architecture/desktop-bundle.md) §7·§8) |
-| 3-2 | 내장 Ollama 실행 | ✅ 완료 | AI 서버가 `OLLAMA_BIN` 으로 내장 Ollama 실행·감시·재실행, Electron 이 환경변수 전달·종료 시 정리 (2026-12-09) |
+| 3-0 | 로컬 LLM 내장 배포 방식 | ❌ 취소 | 용량(약 13GB)·다운로드 문제·사용자 PC 사양 문제로 방식 A 취소 (2026-12-09, 사용자 결정). 로컬 = 클라우드 API 처리 + 기기 내 저장, 글로벌 = DB 저장 |
+| 3-1 | Electron 패키징 | ✅ 완료(가벼운 앱) | `apps/desktop`: 웹+AI 서버만 포함, 빈 포트·종료 정리, 제거 시 데이터 삭제 묻기. 남은 일: 코드 서명, 아이콘 ([desktop-bundle.md](../Architecture/desktop-bundle.md)) |
+| 3-2 | 내장 Ollama 실행 | ❌ 취소 | `ollama_runtime.py`·`packs.py` 제거 (feature/remove-embedded-llm) |
 | 3-3 | 웹에 EXE 다운로드 버튼 | ⬜ | GitHub Releases 링크 |
 
 ## 4. 온라인 모드 — ⏸ 작업 보류 (사용자 지시)

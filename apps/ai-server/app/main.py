@@ -17,7 +17,6 @@ from .config import settings
 from .jobs import Job, jobs
 from .cloud_client import cloud
 from .ollama_client import ollama
-from .ollama_runtime import runtime
 from .pipelines import image_pipeline, video_pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,10 +28,8 @@ jobs.register("video", video_pipeline)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     worker = asyncio.create_task(jobs.worker())
-    runtime.start()  # OLLAMA_BIN 이 있을 때만 내장 Ollama 실행·감시
     yield
     worker.cancel()
-    runtime.stop()
 
 
 app = FastAPI(title="Photo & Video Translator — AI Server", version="0.1.0", lifespan=lifespan)
@@ -63,7 +60,7 @@ async def health():
     return ok({
         "status": "ok",
         "model": settings.local_model,
-        "ollama": {**await ollama.status(), **runtime.status()},
+        "ollama": await ollama.status(),
         "cloud": cloud.status(),
         "queue": sum(1 for j in jobs.jobs.values() if j.status in ("queued", "running")),
     })

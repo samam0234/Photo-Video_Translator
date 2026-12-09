@@ -3,7 +3,7 @@
   "productName": "Photo Video Translator",
   "version": "0.1.0",
   "private": true,
-  "description": "사진·영상 속 텍스트와 음성을 번역하는 데스크톱 앱 (로컬 LLM 내장)",
+  "description": "사진·영상 속 텍스트와 음성을 번역하는 데스크톱 앱",
   "author": "Photo & Video Translator",
   "license": "MIT",
   "main": "main.js",
@@ -11,8 +11,7 @@
     "start": "node node_modules/electron/cli.js .",
     "stage": "node scripts/build.mjs stage",
     "dist:dir": "node scripts/build.mjs dir",
-    "dist": "node scripts/build.mjs installer",
-    "packs": "node scripts/build.mjs packs"
+    "dist": "node scripts/build.mjs installer"
   },
   "devDependencies": {
     "electron": "^45.6.1",

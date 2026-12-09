@@ -64,9 +64,9 @@ curl.exe -F "file=@C:\path\to\photo.png;type=image/png" -F "targetLang=ko" -H "x
 curl.exe http://localhost:3000/api/jobs/<작업ID>
 ```
 
-## 5. 데스크톱 앱(EXE) 빌드 — 배포 방식 A
+## 5. 데스크톱 앱(EXE) 빌드
 
-준비: 위 1번(Ollama + `gemma4:e4b`, `npm run ai:setup`)을 마친 상태. 최초 1회:
+로컬 LLM·팩은 내장하지 않는다 (2026-12-09 취소). 최초 1회:
 
 ```powershell
 npm install --prefix apps/desktop
@@ -76,14 +76,12 @@ npm install --prefix apps/desktop
 |------|------|
 | `npm run desktop:dir` | 설치 없이 실행하는 폴더 `apps/desktop/dist/win-unpacked/` (시험용) |
 | `npm run desktop:dist` | 설치 파일 `apps/desktop/dist/release/PhotoVideoTranslator-Setup-<버전>.exe` |
-| `npm run desktop:packs` | 런타임 팩 + 모델 팩을 같은 `dist/release/` 에 만듦 (약 13.2GB, 1분 안팎) |
 
 - 웹 빌드 + `ai-server.exe`(PyInstaller) 만들기가 함께 실행되어 수 분 걸린다.
-- 팩은 이 PC 에 설치된 Ollama(`%LOCALAPPDATA%\Programs\Ollama`)와 모델을 묶는다. 다른 위치면 `OLLAMA_DIR` 환경변수로 지정.
-- 배포: `dist/release/` 의 설치 파일 + 팩 파일을 **한 폴더**로 전달 → 사용자가 설치 파일 실행 → 앱 첫 실행 때 같은 폴더의 팩을 찾아 설치 (못 찾으면 폴더 선택 화면).
 - 설치 위치: `%LOCALAPPDATA%\Programs\PhotoVideoTranslator` (관리자 권한 불필요, 조용한 설치·제거는 `/S`).
-- 설치된 앱의 데이터·로그: `%LOCALAPPDATA%\PhotoVideoTranslator\` (`logs\main.log` 부터 확인). 앱을 제거할 때 이 폴더(모델 약 12.3GB)도 지울지 묻는다 (기본 [아니요] = 남김, 남기면 다시 설치할 때 모델 설치를 건너뜀). 조용한 제거 `/S` 는 남기고, `/S --delete-app-data` 는 지운다. 업데이트 설치 때는 항상 남긴다.
-- 시험용: `PVT_APP_DIR`(설치 위치 바꾸기), `PVT_PACK_DIR`(팩 폴더 지정) 환경변수.
+- 데이터·로그: `%LOCALAPPDATA%\PhotoVideoTranslator\` (`logs\main.log` 부터 확인). 제거할 때 이 폴더도 지울지 묻는다 (기본 [아니요] = 남김). `/S` 는 남기고 `/S --delete-app-data` 는 지운다. 업데이트 설치 때는 항상 남긴다.
+- 현재 AI 처리는 임시 엔진(사용자 PC 의 Ollama)을 쓴다. 클라우드 API 연동 후 교체 예정.
+- 시험용: `PVT_APP_DIR`(데이터 위치 바꾸기) 환경변수.
 
 ## 6. 알려진 문제
 
