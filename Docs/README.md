@@ -7,7 +7,7 @@
 |------|------|-----------|
 | [plan/](plan/) | 초기 기획·로직·DB·배포 계획 | [기획·인수인계 평가](plan/2026-12-09_기획_인수인계_평가.md), [로드맵(남은 작업)](plan/roadmap.md) |
 | [Architecture/](Architecture/) | 시스템·계층·데이터 흐름 | [시스템 개요](Architecture/system-overview.md), [AI 서버](Architecture/ai-server.md), [앱 내장 설계](Architecture/desktop-bundle.md), [백엔드 분리 정책](Architecture/backend-split-policy.md) |
-| [branchs/](branchs/) | 브랜치·커밋 기록 | [브랜치 기록 템플릿](branchs/_template.md), [commits/](branchs/commits/) |
+| [branchs/](branchs/) | 브랜치·커밋 기록 | [브랜치 기록 템플릿](branchs/_template.md), [commits/](branchs/commits/), 병합 기록: [init-skeleton](branchs/init-skeleton.md), [ai-fallback-bundle](branchs/ai-fallback-bundle.md), [desktop-packaging](branchs/desktop-packaging.md) |
 | [find_debug/](find_debug/) | 작업/실행 디버깅 일일 기록 | [2026-12-09](find_debug/2026-12-09.md) |
 | [guidance/](guidance/) | 기능·실행 가이드 | [실행 가이드](guidance/run-guide.md) (데스크톱 앱 빌드 §5) |
 | [trainings/](trainings/) | 학습·연구 정리 | [용어집](trainings/glossary.md) |
