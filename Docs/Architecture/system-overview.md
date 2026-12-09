@@ -14,7 +14,7 @@
                    [Ollama :11434  gemma4:e4b]     이미지/음성 인식 + 번역 (시간 제한 없음)
 ```
 
-AI 서버 상세: [ai-server.md](ai-server.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
+AI 서버 상세: [ai-server.md](ai-server.md) · 앱 내장: [desktop-bundle.md](desktop-bundle.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
 
 ## 2. Next.js 폴더 구조
 
@@ -41,7 +41,7 @@ apps/web/src
     ├── guards/mode-guard.ts              online → 401 (작업 보류·로그인 미구현)
     ├── gateway/backend-gateway.ts        내부 처리 vs 메인 백엔드 전달
     └── services/
-        ├── providers.ts                  모드 → AI 공급자 선택 (local = AI 서버, online = 보류)
+        ├── providers.ts                  AI 서버 주소 (두 모드 모두 AI 서버 → 온라인 API 끊김 시 AI 서버가 로컬로 전환)
         ├── translation-pipeline.ts       AI 서버 호출: 작업 생성(업로드 스트리밍)·조회·파일
         └── languages.ts                  지원 언어 목록
 ```
@@ -68,7 +68,7 @@ apps/web/src
 | `GET /api/jobs/{id}` | `Job` | 404(작업 없음), 503 |
 | `GET /api/jobs/{id}/files/{name}` | 파일 (200/206) | 404, 503 |
 
-`Job`: `id, kind, fileName, sourceLang, targetLang, status(queued|running|done|failed), stage, stageLabel, progress{current,total}|null, tokens, notice, queuePosition, createdAt, startedAt, finishedAt, elapsedSec, result: TranslateResult|null, files: JobFile[], error`
+`Job`: `id, kind, fileName, sourceLang, targetLang, mode, fallback{from,to,reason,at}|null, status(queued|running|done|failed), stage, stageLabel, progress{current,total}|null, tokens, notice, queuePosition, createdAt, startedAt, finishedAt, elapsedSec, result: TranslateResult|null, files: JobFile[], error`
 
 `JobFile`: `name, label, mime, size` — 이미지: 번역 PNG + TXT / 영상: 번역 SRT + 원문 SRT + 자막 입힌 MP4 + TXT / 음성 파일: MP4 제외
 
@@ -77,5 +77,6 @@ apps/web/src
 | 규칙 | 구현 |
 |------|------|
 | 인터넷이 끊기면 온라인 모드 해제 | `store/mode-store.ts` |
-| 온라인 요청 거절 (작업 보류) | `server/guards/mode-guard.ts` (401), `services/providers.ts` (501) |
+| 온라인 요청 거절 (작업 보류·로그인 미구현) | `server/guards/mode-guard.ts` (401) |
+| 온라인 API 끊김 → 로컬 자동 전환 | `apps/ai-server/app/engine.py` (Next.js 는 `x-app-mode` 헤더 전달) |
 | 로컬 모드 = gemma4:e4b 만 사용, 클라우드 호출 없음 | `apps/ai-server` (Ollama 만 호출) |

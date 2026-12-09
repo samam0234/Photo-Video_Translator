@@ -1,6 +1,6 @@
 # 로드맵 — 남은 작업
 
-> 최종 갱신: 2026-12-09 (v1.3) · 용어는 [용어집](../trainings/glossary.md) 참고
+> 최종 갱신: 2026-12-09 (v1.4) · 용어는 [용어집](../trainings/glossary.md) 참고
 > 상태: ✅ 완료 · 🔜 다음 · ⏸ 결정 대기/보류 · ⬜ 예정
 
 ## 0. 기초 뼈대 ✅ (2026-12-09)
@@ -31,11 +31,14 @@
 
 | # | 작업 | 상태 | 해야 하는 일 |
 |---|------|------|-------------|
-| 3-1 | Electron 패키징 | ⬜ | Next.js `output: "standalone"` + FastAPI AI 서버(파이썬 포함 방법 결정: PyInstaller 등) 내장 |
-| 3-2 | Ollama 의존성 안내 | ⬜ | EXE 실행 시 Ollama·모델 설치 여부 확인 화면 |
+| 3-0 | 로컬 LLM 내장 배포 방식 | ✅ A 확정 | 설치 파일 + 런타임 팩(조각 2) + 모델 팩(조각 5), 팩 도구 `app/packs.py` 완료·실제 모델로 검증 (2026-12-09) ([desktop-bundle.md](../Architecture/desktop-bundle.md)) |
+| 3-1 | Electron 패키징 | ✅ 1차 완료 | `apps/desktop`: 설치 파일 168MiB + 팩. 첫 실행 팩 설치·빈 포트·종료 정리, 설치 없이 실행 폴더로 이미지·영상 번역 검증 (2026-12-09). 실제 설치→첫 실행→제거 시험 통과. 제거 시 모델 데이터는 묻기로 처리(기본 남김). 남은 일: 코드 서명, 아이콘 ([desktop-bundle.md](../Architecture/desktop-bundle.md) §7·§8) |
+| 3-2 | 내장 Ollama 실행 | ✅ 완료 | AI 서버가 `OLLAMA_BIN` 으로 내장 Ollama 실행·감시·재실행, Electron 이 환경변수 전달·종료 시 정리 (2026-12-09) |
 | 3-3 | 웹에 EXE 다운로드 버튼 | ⬜ | GitHub Releases 링크 |
 
 ## 4. 온라인 모드 — ⏸ 작업 보류 (사용자 지시)
+
+- ✅ API 끊김 시 로컬 gemma4:e4b 자동 전환 장치 (2026-12-09, `apps/ai-server/app/engine.py`) — API 를 붙이면 바로 적용됨
 
 - 클라우드 API(Gemini/Whisper/DeepL) 연동, Supabase 로그인·히스토리. 보류 해제 지시 전에는 착수하지 않음.
 - 현재 온라인 요청은 401 "작업 보류" 로 거절.

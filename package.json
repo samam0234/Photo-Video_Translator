@@ -9,6 +9,10 @@
     "build": "npm run build --prefix apps/web",
     "start": "npm run start --prefix apps/web",
     "lint": "npm run lint --prefix apps/web",
-    "typecheck": "npm run typecheck --prefix apps/web"
+    "typecheck": "npm run typecheck --prefix apps/web",
+    "desktop": "npm start --prefix apps/desktop",
+    "desktop:dir": "npm run dist:dir --prefix apps/desktop",
+    "desktop:dist": "npm run dist --prefix apps/desktop",
+    "desktop:packs": "npm run packs --prefix apps/desktop"
   }
 }

@@ -47,6 +47,26 @@
 | **Supabase** | 인증·DB·파일저장 서비스 | Phase 3 로그인·히스토리 |
 | **Electron** | 웹 앱을 데스크톱 프로그램(EXE)으로 감싸는 도구 | Phase 2 |
 | **standalone 빌드** | Next.js 서버를 단독 실행 가능한 형태로 빌드 | EXE 안에 서버 내장 시 필요 |
+| **폴백 (Fallback, 자동 전환)** | 주 수단이 안 될 때 예비 수단으로 바꾸는 것 | 온라인 API 끊김 → 로컬 gemma4:e4b |
+| **내장 (Bundle)** | 프로그램 안에 필요한 것을 함께 넣어 배포 | 앱에 Ollama 실행 파일 + 모델 포함 |
+| **감시 (Watchdog)** | 프로그램이 죽었는지 주기적으로 보고 다시 살리는 장치 | 내장 Ollama 5초마다 확인 |
+| **팩 (Pack)** | 큰 파일들을 이어 붙여 2GB 미만 조각으로 나눈 배포 묶음 + 색인(.pack.json) | 런타임 팩, 모델 팩 (`app/packs.py`) |
+| **모델 팩 / 런타임 팩** | gemma4:e4b 모델 파일 묶음 / Ollama 실행 파일 묶음 | 배포 방식 A |
+| **SHA-256 (해시)** | 파일 내용의 지문. 한 글자만 바뀌어도 달라짐 | 팩 조각·파일 손상 검사 |
+| **manifest / blob** | Ollama 모델의 목록 파일 / 실제 데이터 파일 | 모델 팩에 넣을 파일 결정 |
+| **projector (mmproj)** | 이미지를 언어 모델이 이해하는 형태로 바꾸는 부속 모델 | 없으면 이미지 글자 인식이 빈 결과 |
+| **실행기 변형 (runner variant)** | 같은 모델의 실행 방식별 버전 (ggml / llamacpp) | gemma4:e4b 는 llamacpp 변형 사용 |
+| **PyInstaller** | 파이썬 프로그램을 실행 파일(.exe)로 묶는 도구 | `ai-server.exe` (`apps/ai-server/build_exe.py`) |
+| **Electron** | 웹 화면을 데스크톱 앱 창으로 띄우는 도구 (Chromium + Node.js) | `apps/desktop` |
+| **메인 프로세스 / preload** | Electron 앱의 본체(서버 실행·창 관리) / 화면과 본체 사이의 좁은 통로 | `main.js`, `preload.js` |
+| **utilityProcess** | Electron 이 따로 띄우는 Node 실행 공간. 별도 Node 설치 없이 서버를 돌림 | 웹 서버(`server.js`) 실행 |
+| **standalone 빌드** | Next.js 를 실행에 필요한 파일만 모아 `server.js` 하나로 돌리는 빌드 | 데스크톱 앱 안의 웹 서버 |
+| **NSIS** | Windows 설치 프로그램을 만드는 도구 | `PhotoVideoTranslator-Setup-*.exe`, `installer.nsh` |
+| **electron-builder** | Electron 앱을 설치 파일로 묶는 도구 | `npm run desktop:dist` |
+| **win-unpacked** | 설치 없이 바로 실행할 수 있는 앱 폴더 (시험용) | `apps/desktop/dist/win-unpacked` |
+| **afterPack 훅** | 앱을 묶은 직후 추가 작업을 하는 단계 | 웹 서버 `node_modules` 복사 |
+| **프로세스 트리** | 한 프로그램과 그것이 띄운 하위 프로그램 전체 | 앱 종료 시 AI 서버→Ollama→llama-server 함께 종료 |
+| **코드 서명** | 실행 파일에 발행자 인증서를 붙이는 것. 없으면 Windows 가 경고 | 배포 전 남은 일 |
 | **FastAPI** | 파이썬 웹 서버 프레임워크. 자동 API 문서(/docs) 제공 | AI 서버 `apps/ai-server` |
 | **AI 서버** | AI 처리만 하는 별도 서버 | FastAPI, 포트 8000 |
 | **Ollama** | 내 PC 에서 LLM 을 실행해 주는 프로그램 (포트 11434) | gemma4:e4b 실행 |

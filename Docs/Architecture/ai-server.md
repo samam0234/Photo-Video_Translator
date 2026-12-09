@@ -1,6 +1,6 @@
 # AI 서버 (FastAPI) 설계
 
-> 최종 갱신: 2026-12-09 · 위치: `apps/ai-server` · 실행: 루트에서 `npm run ai` → http://127.0.0.1:8000 (`/docs` 에 자동 API 문서)
+> 최종 갱신: 2026-12-09 (v1.4) · 위치: `apps/ai-server` · 실행: 루트에서 `npm run ai` → http://127.0.0.1:8000 (`/docs` 에 자동 API 문서)
 
 ## 1. 역할
 
@@ -8,7 +8,8 @@
 |------|------|
 | 하는 일 | 이미지 글자 인식(OCR) · 음성 인식(STT) · 번역 · 결과 파일 생성 (번역 이미지, 자막, 자막 입힌 영상) |
 | 로컬 모델 | Ollama `gemma4:e4b` (이미지·음성 입력 지원, Q4_K_M, 약 9.6GB) — 한 모델이 인식과 번역을 모두 담당 |
-| 온라인 모드 | 클라우드 API — **작업 보류** |
+| 온라인 모드 | 클라우드 API — **작업 보류**. API 가 끊기면 로컬 gemma4:e4b 로 **자동 전환** (§6) |
+| 앱 내장 | `OLLAMA_BIN` 이 있으면 내장 Ollama 를 직접 실행·감시 (§7, [desktop-bundle.md](desktop-bundle.md)) |
 | 호출 주체 | Next.js(`apps/web`)만 호출. 브라우저 직접 호출 없음 |
 | 메인 백엔드와의 관계 | AI 연산 전용 서버. 나중에 Nest/Spring 메인 백엔드가 생기면 그 서버가 AI 서버를 호출 |
 
@@ -18,6 +19,9 @@
 |------|------|
 | `app/main.py` | FastAPI 앱, 엔드포인트, 업로드 저장(1MB 단위 스트리밍, 크기 제한) |
 | `app/jobs.py` | `Job`(상태·단계·진행률·토큰 수·안내 문구·결과·파일) + `JobManager`(대기열, 작업자 1개) |
+| `app/engine.py` | **모든 인식·번역 호출의 입구**. 모드에 따라 클라우드/로컬 선택, API 끊김 시 로컬 전환 |
+| `app/cloud_client.py` | 온라인 클라우드 API (작업 보류 — 지금은 항상 '사용 불가' → 로컬 전환) |
+| `app/ollama_runtime.py` | 내장 Ollama 실행·감시·재실행 (앱 내장용) |
 | `app/ollama_client.py` | Ollama `/api/chat` 스트리밍 호출. **timeout 없음**, `keep_alive:-1`, 연결 끊김 시 **무한 재시도** |
 | `app/pipelines.py` | 이미지·영상 처리 순서, 프롬프트 |
 | `app/translate.py` | 문장 목록 번역 (20개씩, 개수가 안 맞으면 한 줄씩 다시) |
@@ -71,7 +75,34 @@ Next.js 경로와의 대응: `/api/translate/{kind}` → `/jobs/{kind}`, `/api/j
 - 모델이 같은 말을 끝없이 반복하는 경우에도 생성 길이를 제한하지 않으므로 작업이 끝나지 않을 수 있다. 화면의 "생성 토큰" 수로 진행 여부를 확인한다.
 - Ollama 자체의 모델 로딩 제한(`OLLAMA_LOAD_TIMEOUT`, 기본 5분)은 Ollama 쪽 설정이다. 아주 느린 PC 라면 늘려 둔다.
 
-## 6. 한계 (현재)
+## 6. 온라인 → 로컬 자동 전환 (v1.4, 필수·예외 없음)
+
+```
+온라인 작업 ─► engine.chat_json ─► 클라우드 API ── 성공 ──► 결과
+                                     │
+                                     └ 끊김·시간 초과·5xx·429·인증 실패 (CloudUnavailable)
+                                          ▼
+                              job.switch_to_local(이유)  → fallback 기록, 진행 표시 변경
+                                          ▼
+                              로컬 gemma4:e4b (시간 제한 없음·무한 재시도) ─► 결과
+```
+
+- 모드는 요청 헤더 `x-app-mode` 로 받는다 (Next.js 가 전달). 기본값 `local`.
+- 전환은 **작업 단위**: 한 번 전환되면 그 작업의 나머지 호출은 모두 로컬 (끊긴 API 를 반복 호출하지 않음).
+- 결과의 `provider.recognizer / translator` 에 실제로 처리한 엔진이 남는다 (예: 인식은 클라우드, 번역은 로컬).
+- 작업 정보 `fallback: {from:"online", to:"local", reason, at}` → 화면에 "로컬 모델로 자동 전환" 안내.
+- 로컬 모드 작업은 클라우드를 절대 호출하지 않는다.
+- 현재 클라우드 API 는 보류 상태라 온라인 작업은 첫 호출에서 바로 로컬로 전환된다. 또 Next.js 의 모드 가드가 로그인 없는 온라인 요청을 401 로 막으므로, 화면에서 온라인 작업이 만들어지는 일은 아직 없다.
+
+## 7. 내장 Ollama 실행 (앱 내장 기반, v1.4)
+
+- `OLLAMA_BIN` 이 설정된 경우만 동작 (개발 환경에서는 비워 둠 → 사용자가 실행한 Ollama 사용).
+- 시작 시 `OLLAMA_URL` 에 Ollama 가 없으면 `ollama.exe serve` 실행 (`OLLAMA_HOST`, `OLLAMA_MODELS` 지정, 창 없음).
+- 5초마다 감시 → 죽으면 다시 실행 (`restarts` 증가). AI 서버 정상 종료 시 함께 종료.
+- `/health` 의 `ollama` 에 `managed, running, pid, restarts` 추가, `cloud: {configured, provider}` 추가.
+- 상세·배포 크기: [desktop-bundle.md](desktop-bundle.md)
+
+## 8. 한계 (현재)
 
 - 작업 목록은 메모리에 저장 → AI 서버를 재시작하면 이전 작업 조회 불가 (파일은 `apps/ai-server/data/jobs/` 에 남음)
 - 결과 파일 자동 삭제 없음 (보관 정책 미정)
