@@ -10,12 +10,14 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from .config import settings
 from .jobs import Job, jobs
+from .cloud_client import cloud
 from .ollama_client import ollama
+from .ollama_runtime import runtime
 from .pipelines import image_pipeline, video_pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -27,8 +29,10 @@ jobs.register("video", video_pipeline)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     worker = asyncio.create_task(jobs.worker())
+    runtime.start()  # OLLAMA_BIN 이 있을 때만 내장 Ollama 실행·감시
     yield
     worker.cancel()
+    runtime.stop()
 
 
 app = FastAPI(title="Photo & Video Translator — AI Server", version="0.1.0", lifespan=lifespan)
@@ -59,7 +63,8 @@ async def health():
     return ok({
         "status": "ok",
         "model": settings.local_model,
-        "ollama": await ollama.status(),
+        "ollama": {**await ollama.status(), **runtime.status()},
+        "cloud": cloud.status(),
         "queue": sum(1 for j in jobs.jobs.values() if j.status in ("queued", "running")),
     })
 
@@ -70,16 +75,19 @@ async def create_job(
     file: UploadFile = File(...),
     sourceLang: str = Form("auto"),
     targetLang: str = Form("ko"),
+    mode: str = Header("local", alias="x-app-mode"),
 ):
     if kind not in ACCEPT:
         raise ApiError(404, "BAD_REQUEST", f"알 수 없는 종류: {kind}")
     mime = file.content_type or ""
     if not ACCEPT[kind](mime):
         raise ApiError(415, "UNSUPPORTED_MEDIA", f"지원하지 않는 파일 형식입니다: {mime or '알 수 없음'}")
+    if mode not in ("local", "online"):
+        raise ApiError(400, "BAD_REQUEST", f"알 수 없는 모드: {mode}")
     if targetLang == "auto":
         raise ApiError(400, "BAD_REQUEST", "번역할 언어(targetLang)를 지정해야 합니다.")
 
-    job = Job(kind=kind, file_name=file.filename or f"upload.{kind}", source_lang=sourceLang, target_lang=targetLang)
+    job = Job(kind=kind, file_name=file.filename or f"upload.{kind}", source_lang=sourceLang, target_lang=targetLang, mode=mode)
     job.dir.mkdir(parents=True, exist_ok=True)
     suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(job.file_name).suffix)[:10] or ".bin"
     job.input_path = job.dir / f"input{suffix}"

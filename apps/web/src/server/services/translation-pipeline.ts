@@ -5,7 +5,7 @@
  * 업로드 본문은 메모리에 올리지 않고 그대로 흘려보낸다(스트리밍) → 큰 영상도 처리 가능.
  * 형식·크기 검증은 AI 서버(apps/ai-server/app/main.py)에서 한다.
  */
-import type { AppMode, MediaKind } from "@/shared/contracts";
+import { MODE_HEADER, type AppMode, type MediaKind } from "@/shared/contracts";
 import { serverEnv } from "@/server/config/env";
 import { ApiError } from "@/server/http/response";
 import { aiServerFor } from "./providers";
@@ -42,7 +42,7 @@ export async function createJob(req: Request, kind: MediaKind, mode: AppMode): P
   }
   const res = await callAi(`${base}/jobs/${kind}`, {
     method: "POST",
-    headers: { "content-type": contentType },
+    headers: { "content-type": contentType, [MODE_HEADER]: mode }, // 온라인이면 AI 서버가 API 끊김 시 로컬로 전환
     body: req.body,
     duplex: "half", // 요청 본문 스트리밍 전달 (Node fetch)
   } as RequestInit & { duplex: "half" });

@@ -238,6 +238,12 @@ function JobProgress({ job, reconnecting }: { job: Job; reconnecting: boolean })
       </p>
       {reconnecting && <p className="text-xs text-warn">AI 서버 응답이 없어 다시 연결하는 중… (작업은 계속 진행됩니다)</p>}
       {job.notice && active && <p className="text-xs text-warn">{job.notice}</p>}
+      {job.fallback && (
+        <p className="rounded-md bg-warn/15 px-2 py-1.5 text-xs text-fg">
+          온라인 API 연결이 끊겨 <b>로컬 모델(gemma4:e4b)로 자동 전환</b>했습니다. 이 작업은 끝까지 로컬로 처리됩니다.
+          <span className="block text-muted">이유: {job.fallback.reason}</span>
+        </p>
+      )}
       {job.error && <p className="text-xs text-bad">실패: {job.error}</p>}
     </div>
   );
