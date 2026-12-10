@@ -50,6 +50,12 @@ def ok(data, status: int = 200):
     return JSONResponse({"ok": True, "data": data}, status_code=status)
 
 
+def _size_label(mb: int) -> str:
+    if mb >= 1024 and mb % 1024 == 0:
+        return f"{mb // 1024}GB"
+    return f"{mb}MB"
+
+
 ACCEPT = {
     "image": lambda m: m.startswith("image/"),
     "video": lambda m: m.startswith("video/") or m.startswith("audio/"),
@@ -109,7 +115,7 @@ async def create_job(
             if size > limit:
                 f.close()
                 job.input_path.unlink(missing_ok=True)
-                raise ApiError(413, "FILE_TOO_LARGE", f"파일은 {settings.max_upload_mb}MB 이하여야 합니다.")
+                raise ApiError(413, "FILE_TOO_LARGE", f"파일은 {_size_label(settings.max_upload_mb)} 이하여야 합니다.")
             f.write(chunk)
 
     jobs.submit(job)

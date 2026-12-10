@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import { useModeStore } from "@/store/mode-store";
-import type { Job, JobFile, Language, MediaKind, VideoTarget } from "@/shared/contracts";
+import type { Job, JobFile, Language, MediaKind, Segment, VideoTarget } from "@/shared/contracts";
 
 const POLL_MS = 1500;
 const JOB_KEY = "pvt.jobId";
@@ -13,6 +13,17 @@ const kindOf = (file: File): MediaKind | null =>
 
 const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const fmtTime = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${s.toFixed(0)}초`);
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** 영상 시작(0초)부터의 시각. 15분 이상도 분·초로 읽히게 한다. */
+const fmtCue = (sec: number) => {
+  const total = Math.max(0, Math.floor(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const body = `${m}분 ${String(s).padStart(2, "0")}초`;
+  return h > 0 ? `${h}시간 ${body}` : body;
+};
 
 /** 업로드 → 언어 선택 → 작업 생성 → (완료될 때까지 무제한 조회) → 결과 표시·파일 다운로드 */
 export function Translator() {
@@ -66,6 +77,10 @@ export function Translator() {
     const kind = kindOf(f);
     if (!kind) {
       setError("이미지 또는 영상/음성 파일만 올릴 수 있습니다.");
+      return;
+    }
+    if (f.size > MAX_UPLOAD_BYTES) {
+      setError("파일은 2GB 이하여야 합니다. 15분 안팎 영상은 이 한도 안에서 올릴 수 있습니다.");
       return;
     }
     if (kind !== mediaMode) {
@@ -216,7 +231,7 @@ export function Translator() {
             <>
               <p className="font-medium">파일을 끌어다 놓거나 클릭해서 선택</p>
               <p className="text-xs text-muted">
-                {mediaMode === "image" ? "이미지(JPG, PNG…)" : "영상(MP4…) · 음성(MP3, WAV…)"}
+                {mediaMode === "image" ? "이미지(JPG, PNG…)" : "영상(MP4, 2GB까지) · 음성(MP3, WAV…)"}
               </p>
             </>
           )}
@@ -263,30 +278,7 @@ export function Translator() {
           <TextPanel title={`원문${result ? ` (${result.sourceLang})` : ""}`} text={result?.originalText} />
           <TextPanel title={`번역${result ? ` (${result.targetLang})` : ""}`} text={result?.translatedText} />
         </div>
-        {result?.segments && result.segments.length > 0 && (
-          <div className="overflow-x-auto rounded-xl border border-line">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-surface text-xs text-muted">
-                <tr>
-                  <th className="px-3 py-2">구간</th>
-                  <th className="px-3 py-2">원문</th>
-                  <th className="px-3 py-2">번역</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.segments.map((s) => (
-                  <tr key={`${s.track ?? "seg"}-${s.start}-${s.original}`} className="border-t border-line">
-                    <td className="px-3 py-2 font-mono text-xs whitespace-nowrap text-muted">
-                      {s.track === "onscreen" ? "화면" : s.track === "audio" ? "음성" : ""} {s.start.toFixed(1)}–{s.end.toFixed(1)}s
-                    </td>
-                    <td className="px-3 py-2">{s.original}</td>
-                    <td className="px-3 py-2">{s.translated}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {result?.segments && result.segments.length > 0 && <CueTimeline segments={result.segments} />}
         {result && (
           <p className="text-xs text-muted">
             인식: {result.provider.recognizer} · 번역: {result.provider.translator} · 작업 {result.id.slice(0, 8)}
@@ -363,6 +355,29 @@ function ResultFiles({ job }: { job: Job }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function CueTimeline({ segments }: { segments: Segment[] }) {
+  const cues = [...segments].sort((a, b) => a.start - b.start || (a.track === "onscreen" ? 1 : 0) - (b.track === "onscreen" ? 1 : 0));
+  return (
+    <div className="rounded-xl border border-line bg-surface p-3">
+      <h2 className="text-sm font-semibold">영상 시간순</h2>
+      <p className="mt-1 text-xs text-muted">영상 시작부터 아래로, 그 시각에 나온 음성과 문자입니다.</p>
+      <ol className="mt-3 space-y-3">
+        {cues.map((s) => (
+          <li key={`${s.track ?? "seg"}-${s.start}-${s.original}`} className="border-l-2 border-accent/50 pl-3">
+            <p className="font-mono text-xs text-muted">
+              <span className="font-semibold text-fg">{fmtCue(s.start)}</span>
+              {` – ${fmtCue(s.end)}`}
+              <span className="ml-2 rounded bg-line px-1.5 py-0.5 text-fg">{s.track === "onscreen" ? "문자" : "음성"}</span>
+            </p>
+            <p className="mt-1 text-sm whitespace-pre-wrap">{s.original}</p>
+            <p className="text-sm whitespace-pre-wrap text-muted">{s.translated}</p>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
