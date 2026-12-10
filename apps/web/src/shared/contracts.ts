@@ -12,6 +12,9 @@ export type AppMode = "local" | "online";
 /** 처리할 미디어 종류 */
 export type MediaKind = "image" | "video";
 
+/** 영상에서 번역할 대상. audio = 음성, onscreen = 화면 속 글자(내부 텍스트) */
+export type VideoTarget = "audio" | "onscreen";
+
 /** 요청 시 모드를 서버에 알려주는 HTTP 헤더 이름 */
 export const MODE_HEADER = "x-app-mode";
 
@@ -26,6 +29,7 @@ export interface Segment {
   end: number; // 초
   original: string;
   translated: string;
+  track?: VideoTarget; // 음성 / 내부 텍스트. 예전 작업에는 없을 수 있다
 }
 
 export interface TranslateResult {
@@ -84,6 +88,7 @@ export interface Job {
   fileName: string;
   sourceLang: string;
   targetLang: string;
+  targets: VideoTarget[]; // 영상에서 선택한 번역 대상. 사진은 빈 배열
   status: JobStatus;
   stage: string; // queued | prepare | ocr | extract | stt | translate | render | subtitle | done | failed
   stageLabel: string; // 화면 표시용 단계 이름

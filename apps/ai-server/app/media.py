@@ -111,17 +111,51 @@ def write_srt(path: Path, items: list[tuple[float, float, str]]):
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def burn_subtitles(job_dir: Path, src_name: str, srt_name: str, out_name: str, font_file: Path, font_family: str):
-    """영상에 자막을 입혀 MP4 로 저장. 필터 경로 이스케이프 문제를 피하려고 작업 폴더에서 상대 경로로 실행."""
+def extract_frames(src: Path, dst_dir: Path, interval: float) -> list[tuple[float, Path]]:
+    """영상에서 interval 초마다 프레임을 뽑아 (시각, 파일) 목록으로 돌려준다."""
+    if interval <= 0:
+        raise MediaError("프레임 간격이 올바르지 않습니다.")
+    if dst_dir.exists():
+        shutil.rmtree(dst_dir)
+    dst_dir.mkdir(parents=True)
+    _run([
+        "-y", "-i", str(src),
+        "-vf", f"fps=1/{interval},scale='min(1280,iw)':-2",
+        "-q:v", "4", str(dst_dir / "frame_%06d.jpg"),
+    ])
+    frames = sorted(dst_dir.glob("frame_*.jpg"))
+    return [(round(i * interval, 3), path) for i, path in enumerate(frames)]
+
+
+def burn_subtitles(
+    job_dir: Path,
+    src_name: str,
+    srt_name: str,
+    out_name: str,
+    font_file: Path,
+    font_family: str,
+    align: int = 2,
+    extra: list[tuple[str, int]] | None = None,
+):
+    """영상에 자막을 입혀 MP4 로 저장. 필터 경로 이스케이프 문제를 피하려고 작업 폴더에서 상대 경로로 실행.
+
+    align 2 는 아래, 8 은 위. extra 로 자막을 한 장 더 얹을 수 있다 (음성은 아래, 내부 텍스트는 위).
+    """
     fonts = job_dir / "fonts"
     fonts.mkdir(exist_ok=True)
     if not (fonts / font_file.name).exists():
         shutil.copy(font_file, fonts / font_file.name)
-    style = (
-        f"FontName={font_family},FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-        "BorderStyle=1,Outline=2,Shadow=0,MarginV=24"
-    )
-    vf = f"scale=trunc(iw/2)*2:trunc(ih/2)*2,subtitles={srt_name}:fontsdir=fonts:force_style='{style}'"
+
+    def style(alignment: int) -> str:
+        return (
+            f"FontName={font_family},FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+            f"BorderStyle=1,Outline=2,Shadow=0,Alignment={alignment},MarginV=24"
+        )
+
+    layers = [(srt_name, align), *(extra or [])]
+    filters = ["scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+    filters += [f"subtitles={name}:fontsdir=fonts:force_style='{style(alignment)}'" for name, alignment in layers]
+    vf = ",".join(filters)
     _run(
         ["-y", "-i", src_name, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_name],

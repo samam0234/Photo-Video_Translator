@@ -50,6 +50,7 @@ class OllamaClient:
         prompt: str,
         *,
         media: list[bytes] | None = None,
+        system: str | None = None,
         on_token: Callable[[], None] | None = None,
         on_notice: Callable[[str | None], None] | None = None,
     ) -> dict:
@@ -58,9 +59,11 @@ class OllamaClient:
         if media:
             # Ollama 는 이미지·음성 모두 images 필드(base64)로 받는다 (gemma4 는 audio 지원)
             message["images"] = [base64.b64encode(m).decode() for m in media]
+        messages = [{"role": "system", "content": system}] if system else []
+        messages.append(message)
         payload = {
             "model": self.model,
-            "messages": [message],
+            "messages": messages,
             "stream": True,
             "think": False,
             "format": "json",
