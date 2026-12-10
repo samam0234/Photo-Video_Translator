@@ -1,7 +1,10 @@
 """처리 파이프라인 — 이미지: 글자 인식 → 번역 → 번역 이미지 / 영상: 선택한 음성·내부 텍스트만 번역."""
 import asyncio
 import io
+import re
 import shutil
+import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -96,16 +99,70 @@ async def image_pipeline(job: Job):
     job.result = _result(job, detected, original_text, translated_text)
 
 
-def group_frame_texts(samples: list[tuple[float, str]], interval: float, duration: float | None) -> list[tuple[float, float, str]]:
-    """같은 글자가 이어지면 한 구간으로 합친다. 빈 프레임은 이전 구간을 끝낸다."""
+def _norm_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"<br\s*/?>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"[\s、。,.!?！？…・:：;；\"'「」『』()（）\[\]【】\-—~～♡♪]", "", text)
+    return text
+
+
+def _line_similar(a: str, b: str) -> bool:
+    na, nb = _norm_text(a), _norm_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    short, long = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(short) >= 4 and short in long and len(short) / len(long) >= 0.55:
+        return True
+    return SequenceMatcher(None, na, nb).ratio() >= 0.72
+
+
+def same_scene_text(a: str, b: str) -> bool:
+    """같은 장면의 자막인지. 한 줄만 다시 읽혀도, 철자가 조금만 달라도 한 번만 번역한다."""
+    if _line_similar(a, b):
+        return True
+    la = [line for line in a.splitlines() if _norm_text(line)]
+    lb = [line for line in b.splitlines() if _norm_text(line)]
+    if not la or not lb:
+        return False
+    return all(any(_line_similar(x, y) for y in lb) for x in la) or all(any(_line_similar(y, x) for x in la) for y in lb)
+
+
+def _prefer_text(old: str, new: str) -> str:
+    return new if len(_norm_text(new)) > len(_norm_text(old)) else old
+
+
+def clean_ocr_text(text: str) -> str:
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"[ \t]+", " ", line).strip()
+        if not line:
+            continue
+        if lines and same_scene_text(lines[-1], line):
+            lines[-1] = _prefer_text(lines[-1], line)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def group_frame_texts(
+    samples: list[tuple[float, str]],
+    interval: float,
+    duration: float | None,
+    window: float = 8.0,
+) -> list[tuple[float, float, str]]:
+    """비슷한 글자는 한 장면으로 합친다. 직전 줄이 아니어도 몇 초 안이면 다시 번역하지 않는다."""
     groups: list[list] = []
-    for t, text in samples:
-        text = text.strip()
+    for t, raw in samples:
+        text = clean_ocr_text(raw)
         end = t + interval
         if duration is not None:
             end = min(end, duration)
-        if text and groups and groups[-1][2] == text:
+        if text and groups and same_scene_text(groups[-1][2], text):
             groups[-1][1] = end
+            groups[-1][2] = _prefer_text(groups[-1][2], text)
         elif text:
             if groups and groups[-1][1] > t:
                 groups[-1][1] = t
@@ -115,7 +172,20 @@ def group_frame_texts(samples: list[tuple[float, str]], interval: float, duratio
     if duration is not None:
         for group in groups:
             group[1] = min(group[1], duration)
-    return [(start, end if end > start else start + 0.2, text) for start, end, text in groups]
+    merged: list[list] = []
+    for start, end, text in groups:
+        folded = False
+        for i in range(len(merged) - 1, -1, -1):
+            prev_start, prev_end, prev_text = merged[i]
+            if start - prev_end > window and start - prev_start > window:
+                break
+            if same_scene_text(prev_text, text):
+                merged[i] = [prev_start, max(prev_end, end), _prefer_text(prev_text, text)]
+                folded = True
+                break
+        if not folded:
+            merged.append([start, end if end > start else start + 0.2, text])
+    return [(start, end, text) for start, end, text in merged]
 
 
 def _png_bytes(path: Path) -> bytes:
