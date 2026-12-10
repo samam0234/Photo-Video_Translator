@@ -19,11 +19,11 @@ log = logging.getLogger("ai-server.engine")
 LOCAL_TAG = f"ollama:{settings.local_model}"
 
 
-async def chat_json(job: Job, prompt: str, *, media: list[bytes] | None = None, role: str) -> dict:
+async def chat_json(job: Job, prompt: str, *, media: list[bytes] | None = None, system: str | None = None, role: str) -> dict:
     """role: "recognizer"(글자·음성 인식) | "translator"(번역) — 결과에 어느 엔진이 처리했는지 기록한다."""
     if job.mode == "online" and job.fallback is None:
         try:
-            data = await cloud.chat_json(prompt, media=media)
+            data = await cloud.chat_json(system + "\n\n" + prompt if system else prompt, media=media)
             job.engines[role] = cloud.tag
             return data
         except CloudUnavailable as exc:
@@ -31,7 +31,7 @@ async def chat_json(job: Job, prompt: str, *, media: list[bytes] | None = None, 
             job.switch_to_local(str(exc))
             job.stage_label = job.stage_label.replace("온라인 API", label(job))  # 진행 표시도 로컬로 바꿈
 
-    data = await ollama.chat_json(prompt, media=media, on_token=job.add_token, on_notice=job.set_notice)
+    data = await ollama.chat_json(prompt, media=media, system=system, on_token=job.add_token, on_notice=job.set_notice)
     job.engines[role] = LOCAL_TAG
     return data
 

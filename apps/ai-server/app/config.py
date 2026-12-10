@@ -15,10 +15,12 @@ class Settings:
     cloud_provider: str = os.getenv("CLOUD_PROVIDER", "")
     # 작업 파일(업로드 원본, 결과물) 저장 위치
     data_dir: Path = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data")))
-    # 업로드 최대 크기(MB)
-    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "200"))
+    # 업로드 최대 크기(MB). 2048 = 2GB. 15분 안팎 영상도 받도록 기본을 2GB로 둔다.
+    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "2048"))
     # 음성 인식 한 조각의 최대 길이(초). 모델 오디오 입력 한도를 넘지 않도록 자른다.
     max_audio_chunk_sec: float = float(os.getenv("MAX_AUDIO_CHUNK_SEC", "20"))
+    # 영상 내부 텍스트를 읽을 때 프레임을 뽑는 간격(초).
+    frame_interval_sec: float = float(os.getenv("FRAME_INTERVAL_SEC", "2"))
     # Windows 폰트 폴더 (번역 이미지·자막 그리기용)
     fonts_dir: Path = Path(os.getenv("FONTS_DIR", "C:/Windows/Fonts"))
 

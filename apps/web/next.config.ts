@@ -8,6 +8,11 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(__dirname),
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // 프록시가 요청 본문을 막을 때 기본 10MB라서, 2GB 영상 업로드보다 크게 둔다.
+    proxyClientMaxBodySize: "3gb",
+    serverActions: { bodySizeLimit: "3gb" },
+  },
   turbopack: {
     rules: {
       "*.css": {

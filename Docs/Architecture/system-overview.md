@@ -31,7 +31,7 @@ apps/web/src
 │           ├── route.ts                  GET  작업 상태
 │           └── files/[name]/route.ts     GET  결과 파일 다운로드 (Range 전달)
 ├── components/ModeBar.tsx                서버·AI·인터넷 상태(10초마다 갱신), 모드 전환
-├── components/Translator.tsx             업로드 · 진행 표시(무제한 조회) · 결과 파일 · 텍스트 · 구간표
+├── components/Translator.tsx             업로드(2GB) · 진행 표시 · 결과 파일 · 영상 시간순(위→아래)
 ├── lib/api-client.ts                     프론트 → /api/* (유일한 호출 지점)
 ├── store/mode-store.ts                   Zustand: 모드, 인터넷 연결
 ├── shared/contracts.ts                   API 계약: Job, JobFile, TranslateResult, HealthInfo …
