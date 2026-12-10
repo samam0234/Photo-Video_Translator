@@ -19,6 +19,8 @@ class Settings:
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "200"))
     # 음성 인식 한 조각의 최대 길이(초). 모델 오디오 입력 한도를 넘지 않도록 자른다.
     max_audio_chunk_sec: float = float(os.getenv("MAX_AUDIO_CHUNK_SEC", "20"))
+    # 영상 내부 텍스트를 읽을 때 프레임을 뽑는 간격(초).
+    frame_interval_sec: float = float(os.getenv("FRAME_INTERVAL_SEC", "2"))
     # Windows 폰트 폴더 (번역 이미지·자막 그리기용)
     fonts_dir: Path = Path(os.getenv("FONTS_DIR", "C:/Windows/Fonts"))
 

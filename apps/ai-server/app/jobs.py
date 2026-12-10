@@ -23,10 +23,39 @@ from .config import settings
 log = logging.getLogger("ai-server.jobs")
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _RESUME_NOTICE = "서버가 다시 시작되어 이 작업을 처음부터 다시 실행합니다."
+VIDEO_TARGETS = ("audio", "onscreen")
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def parse_targets(kind: str, raw: str | None) -> list[str]:
+    """영상은 audio(음성)·onscreen(내부 텍스트) 중 고른 것만. 사진은 대상이 없다."""
+    if kind != "video":
+        return []
+    picked: list[str] = []
+    for piece in (raw if raw is not None else "audio").split(","):
+        name = piece.strip()
+        if not name:
+            continue
+        if name not in VIDEO_TARGETS or name in picked:
+            if name not in VIDEO_TARGETS:
+                raise ValueError(name)
+            continue
+        picked.append(name)
+    if not picked:
+        raise ValueError("empty")
+    return picked
+
+
+def targets_from_snapshot(data: dict) -> list[str]:
+    raw = data.get("targets")
+    if isinstance(raw, list):
+        return [item for item in raw if item in VIDEO_TARGETS]
+    if data.get("kind") == "video":
+        return ["audio"]
+    return []
 
 
 @dataclass
@@ -36,6 +65,7 @@ class Job:
     source_lang: str
     target_lang: str
     mode: str = "local"  # local | online (online 은 API 가 끊기면 로컬로 자동 전환)
+    targets: list[str] = field(default_factory=list)  # video: audio, onscreen. image 는 비움
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "queued"  # queued | running | done | failed
     stage: str = "queued"
@@ -90,6 +120,7 @@ class Job:
             "sourceLang": self.source_lang,
             "targetLang": self.target_lang,
             "mode": self.mode,
+            "targets": self.targets,
             "status": self.status,
             "stage": self.stage,
             "stageLabel": self.stage_label,
@@ -143,6 +174,7 @@ class Job:
             files=data.get("files") if isinstance(data.get("files"), list) else [],
             error=data.get("error"),
         )
+        job.targets = targets_from_snapshot(data)
         input_name = data.get("inputName")
         safe_name = (
             isinstance(input_name, str)
@@ -166,6 +198,7 @@ class Job:
             "sourceLang": self.source_lang,
             "targetLang": self.target_lang,
             "mode": self.mode,
+            "targets": self.targets,
             "fallback": self.fallback,
             "status": self.status,
             "stage": self.stage,

@@ -14,7 +14,7 @@ from fastapi import FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from .config import settings
-from .jobs import Job, jobs
+from .jobs import Job, jobs, parse_targets
 from .cloud_client import cloud
 from .ollama_client import ollama
 from .pipelines import image_pipeline, video_pipeline
@@ -73,6 +73,7 @@ async def create_job(
     file: UploadFile = File(...),
     sourceLang: str = Form("auto"),
     targetLang: str = Form("ko"),
+    targets: str = Form("audio"),
     mode: str = Header("local", alias="x-app-mode"),
 ):
     if kind not in ACCEPT:
@@ -84,8 +85,19 @@ async def create_job(
         raise ApiError(400, "BAD_REQUEST", f"알 수 없는 모드: {mode}")
     if targetLang == "auto":
         raise ApiError(400, "BAD_REQUEST", "번역할 언어(targetLang)를 지정해야 합니다.")
+    try:
+        picked = parse_targets(kind, targets)
+    except ValueError:
+        raise ApiError(400, "BAD_REQUEST", "영상은 음성(audio)과 내부 텍스트(onscreen) 중에서 하나 이상 선택해야 합니다.")
 
-    job = Job(kind=kind, file_name=file.filename or f"upload.{kind}", source_lang=sourceLang, target_lang=targetLang, mode=mode)
+    job = Job(
+        kind=kind,
+        file_name=file.filename or f"upload.{kind}",
+        source_lang=sourceLang,
+        target_lang=targetLang,
+        mode=mode,
+        targets=picked,
+    )
     job.dir.mkdir(parents=True, exist_ok=True)
     suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(job.file_name).suffix)[:10] or ".bin"
     job.input_path = job.dir / f"input{suffix}"

@@ -6,6 +6,7 @@ import {
   type Job,
   type Language,
   type MediaKind,
+  type VideoTarget,
 } from "@/shared/contracts";
 
 /**
@@ -25,11 +26,19 @@ export const api = {
   health: () => request<HealthInfo>("/api/health"),
   languages: () => request<Language[]>("/api/languages"),
   /** 번역 작업 생성 → 곧바로 Job(대기 상태)을 돌려받는다 */
-  createJob: (kind: MediaKind, file: File, sourceLang: string, targetLang: string, mode: AppMode) => {
+  createJob: (
+    kind: MediaKind,
+    file: File,
+    sourceLang: string,
+    targetLang: string,
+    mode: AppMode,
+    targets: VideoTarget[] = [],
+  ) => {
     const form = new FormData();
     form.set("file", file);
     form.set("sourceLang", sourceLang);
     form.set("targetLang", targetLang);
+    if (kind === "video") form.set("targets", targets.join(","));
     return request<Job>(`/api/translate/${kind}`, {
       method: "POST",
       body: form,

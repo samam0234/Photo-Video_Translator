@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import { useModeStore } from "@/store/mode-store";
-import type { Job, JobFile, Language, MediaKind } from "@/shared/contracts";
+import type { Job, JobFile, Language, MediaKind, VideoTarget } from "@/shared/contracts";
 
 const POLL_MS = 1500;
 const JOB_KEY = "pvt.jobId";
@@ -20,6 +20,9 @@ export function Translator() {
   const [languages, setLanguages] = useState<Language[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [mediaMode, setMediaMode] = useState<MediaKind>("image");
+  const [wantAudio, setWantAudio] = useState(true);
+  const [wantOnscreen, setWantOnscreen] = useState(false);
   const [sourceLang, setSourceLang] = useState("auto");
   const [targetLang, setTargetLang] = useState("ko");
   const [submitting, setSubmitting] = useState(false);
@@ -45,10 +48,32 @@ export function Translator() {
 
   const running = submitting || job?.status === "queued" || job?.status === "running";
 
+  const clearFile = () => {
+    setFile(null);
+    setPreview(null);
+    if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const chooseMode = (next: MediaKind) => {
+    if (running || next === mediaMode) return;
+    setMediaMode(next);
+    setError(null);
+    if (file && kindOf(file) !== next) clearFile();
+  };
+
   const pick = (f: File | undefined) => {
     if (!f || running) return;
-    if (!kindOf(f)) {
+    const kind = kindOf(f);
+    if (!kind) {
       setError("이미지 또는 영상/음성 파일만 올릴 수 있습니다.");
+      return;
+    }
+    if (kind !== mediaMode) {
+      setError(
+        mediaMode === "image"
+          ? "사진 모드에서는 이미지만 올릴 수 있습니다."
+          : "영상 모드에서는 영상 또는 음성 파일만 올릴 수 있습니다.",
+      );
       return;
     }
     setFile(f);
@@ -92,10 +117,15 @@ export function Translator() {
 
   const start = async () => {
     if (!file || running) return;
+    if (mediaMode === "video" && !wantAudio && !wantOnscreen) {
+      setError("음성 또는 내부 텍스트 중 하나 이상을 선택하세요.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setJob(null);
-    const r = await api.createJob(kindOf(file)!, file, sourceLang, targetLang, mode);
+    const targets: VideoTarget[] = mediaMode === "video" ? [...(wantAudio ? ["audio" as const] : []), ...(wantOnscreen ? ["onscreen" as const] : [])] : [];
+    const r = await api.createJob(mediaMode, file, sourceLang, targetLang, mode, targets);
     setSubmitting(false);
     if (!r.ok) {
       setError(`[${r.error.code}] ${r.error.message}`);
@@ -108,11 +138,50 @@ export function Translator() {
 
   const kind = file ? kindOf(file) : null;
   const result = job?.result ?? null;
+  const videoReady = wantAudio || wantOnscreen;
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
       {/* 입력 영역 */}
       <section className="space-y-4">
+        <div className="flex rounded-lg border border-line p-0.5" role="radiogroup" aria-label="번역 종류">
+          {(
+            [
+              ["image", "사진"],
+              ["video", "영상"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={mediaMode === value}
+              disabled={running}
+              onClick={() => chooseMode(value)}
+              className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                mediaMode === value ? "bg-accent text-white" : "text-muted hover:text-fg"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {mediaMode === "video" && (
+          <fieldset className="space-y-2 rounded-xl border border-line p-3" disabled={running}>
+            <legend className="px-1 text-xs font-medium text-muted">영상에서 번역할 것</legend>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={wantAudio} onChange={(e) => setWantAudio(e.target.checked)} />
+              음성
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={wantOnscreen} onChange={(e) => setWantOnscreen(e.target.checked)} />
+              내부 텍스트 (화면 속 글자)
+            </label>
+            <p className="text-xs text-muted">
+              선택한 항목만 번역합니다. 내부 텍스트는 일정 간격으로 화면을 읽어 위쪽 자막으로 넣습니다.
+            </p>
+          </fieldset>
+        )}
         <div
           onClick={() => !running && inputRef.current?.click()}
           onDragOver={(e) => {
@@ -132,7 +201,7 @@ export function Translator() {
           <input
             ref={inputRef}
             type="file"
-            accept="image/*,video/*,audio/*"
+            accept={mediaMode === "image" ? "image/*" : "video/*,audio/*"}
             className="hidden"
             onChange={(e) => pick(e.target.files?.[0])}
           />
@@ -146,7 +215,9 @@ export function Translator() {
           {!preview && (
             <>
               <p className="font-medium">파일을 끌어다 놓거나 클릭해서 선택</p>
-              <p className="text-xs text-muted">이미지(JPG, PNG…) · 영상(MP4…) · 음성(MP3, WAV…)</p>
+              <p className="text-xs text-muted">
+                {mediaMode === "image" ? "이미지(JPG, PNG…)" : "영상(MP4…) · 음성(MP3, WAV…)"}
+              </p>
             </>
           )}
           {file && <p className="text-xs break-all text-muted">{file.name}</p>}
@@ -166,7 +237,7 @@ export function Translator() {
 
         <button
           onClick={start}
-          disabled={!file || running}
+          disabled={!file || running || (mediaMode === "video" && !videoReady)}
           className="w-full rounded-lg bg-accent py-2.5 font-semibold text-white transition hover:opacity-90 disabled:opacity-40"
         >
           {submitting ? "업로드 중…" : running ? "처리 중…" : "번역 시작"}
@@ -204,9 +275,9 @@ export function Translator() {
               </thead>
               <tbody>
                 {result.segments.map((s) => (
-                  <tr key={s.start} className="border-t border-line">
+                  <tr key={`${s.track ?? "seg"}-${s.start}-${s.original}`} className="border-t border-line">
                     <td className="px-3 py-2 font-mono text-xs whitespace-nowrap text-muted">
-                      {s.start.toFixed(1)}–{s.end.toFixed(1)}s
+                      {s.track === "onscreen" ? "화면" : s.track === "audio" ? "음성" : ""} {s.start.toFixed(1)}–{s.end.toFixed(1)}s
                     </td>
                     <td className="px-3 py-2">{s.original}</td>
                     <td className="px-3 py-2">{s.translated}</td>
