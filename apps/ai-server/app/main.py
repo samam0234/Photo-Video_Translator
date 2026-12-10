@@ -27,6 +27,7 @@ jobs.register("video", video_pipeline)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    jobs.load_persisted()
     worker = asyncio.create_task(jobs.worker())
     yield
     worker.cancel()
@@ -106,7 +107,7 @@ async def create_job(
 def _get(job_id: str) -> Job:
     job = jobs.jobs.get(job_id)
     if not job:
-        raise ApiError(404, "BAD_REQUEST", "작업을 찾을 수 없습니다. (AI 서버가 재시작되면 이전 작업은 사라집니다)")
+        raise ApiError(404, "BAD_REQUEST", "작업을 찾을 수 없습니다.")
     return job
 
 
@@ -120,6 +121,7 @@ async def get_job(job_id: str):
 async def download(job_id: str, name: str):
     job = _get(job_id)
     meta = next((f for f in job.files if f["name"] == name), None)  # 등록된 결과 파일만 허용
-    if not meta:
+    path = (job.dir / name).resolve()
+    if not meta or not path.is_relative_to(job.dir.resolve()) or not path.is_file():
         raise ApiError(404, "BAD_REQUEST", "파일을 찾을 수 없습니다.")
-    return FileResponse(job.dir / name, media_type=meta["mime"], filename=name)
+    return FileResponse(path, media_type=meta["mime"], filename=name)

@@ -2,9 +2,14 @@
 
 흐름: 작업 생성(submit) → 대기열(queue) → 작업자(worker)가 하나씩 실행 → 상태 조회 → 결과 파일 다운로드
 작업에는 시간 제한이 없다. 실패하지 않는 한 끝날 때까지 실행된다.
+
+상태는 작업 폴더의 job.json 에 남긴다. AI 서버를 다시 켜면 완료·실패 작업은 그대로 조회되고,
+대기·실행 중이던 작업은 원본 파일이 있으면 처음부터 다시 실행한다.
 """
 import asyncio
+import json
 import logging
+import re
 import time
 import traceback
 import uuid
@@ -16,6 +21,8 @@ from typing import Awaitable, Callable
 from .config import settings
 
 log = logging.getLogger("ai-server.jobs")
+_JOB_ID = re.compile(r"[0-9a-f]{32}")
+_RESUME_NOTICE = "서버가 다시 시작되어 이 작업을 처음부터 다시 실행합니다."
 
 
 def _now_iso() -> str:
@@ -55,26 +62,103 @@ class Job:
     def set_stage(self, stage: str, label: str, current: int | None = None, total: int | None = None):
         self.stage, self.stage_label = stage, label
         self.progress = (current, total) if total else None
+        self.save()
 
     def add_token(self):
         self.tokens += 1
 
     def set_notice(self, text: str | None):
         self.notice = text
+        self.save()
 
     def switch_to_local(self, reason: str):
         """온라인 API 가 끊겼을 때 호출 — 이후 이 작업은 끝까지 로컬 LLM 으로 처리한다."""
         if self.fallback is None:
             self.fallback = {"from": "online", "to": "local", "reason": reason, "at": _now_iso()}
+            self.save()
 
     def add_file(self, name: str, label: str, mime: str):
         path = self.dir / name
         self.files.append({"name": name, "label": label, "mime": mime, "size": path.stat().st_size})
+        self.save()
+
+    def snapshot(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "fileName": self.file_name,
+            "sourceLang": self.source_lang,
+            "targetLang": self.target_lang,
+            "mode": self.mode,
+            "status": self.status,
+            "stage": self.stage,
+            "stageLabel": self.stage_label,
+            "progress": list(self.progress) if self.progress else None,
+            "tokens": self.tokens,
+            "notice": self.notice,
+            "fallback": self.fallback,
+            "engines": self.engines,
+            "createdAt": self.created_at,
+            "startedAt": self.started_at,
+            "finishedAt": self.finished_at,
+            "result": self.result,
+            "files": self.files,
+            "error": self.error,
+            "inputName": self.input_path.name if self.input_path else None,
+        }
+
+    def save(self):
+        """job.json 을 원자적으로 갈아끼운다. 저장 실패가 작업 자체를 실패시키지는 않는다."""
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            target = self.dir / "job.json"
+            tmp = self.dir / "job.json.tmp"
+            tmp.write_text(json.dumps(self.snapshot(), ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+        except OSError:
+            log.exception("job %s save failed", self.id)
+
+    @classmethod
+    def from_snapshot(cls, data: dict, directory: Path) -> "Job":
+        progress = data.get("progress")
+        job = cls(
+            kind=data["kind"],
+            file_name=data.get("fileName") or "upload",
+            source_lang=data.get("sourceLang") or "auto",
+            target_lang=data.get("targetLang") or "ko",
+            mode=data.get("mode") if data.get("mode") in ("local", "online") else "local",
+            id=directory.name,
+            status=data.get("status") if data.get("status") in ("queued", "running", "done", "failed") else "failed",
+            stage=data.get("stage") or "failed",
+            stage_label=data.get("stageLabel") or "",
+            progress=(int(progress[0]), int(progress[1])) if isinstance(progress, list) and len(progress) == 2 else None,
+            tokens=int(data.get("tokens") or 0),
+            notice=data.get("notice"),
+            fallback=data.get("fallback") if isinstance(data.get("fallback"), dict) else None,
+            engines=data.get("engines") if isinstance(data.get("engines"), dict) else {},
+            created_at=data.get("createdAt") or _now_iso(),
+            started_at=data.get("startedAt"),
+            finished_at=data.get("finishedAt"),
+            result=data.get("result") if isinstance(data.get("result"), dict) else None,
+            files=data.get("files") if isinstance(data.get("files"), list) else [],
+            error=data.get("error"),
+        )
+        input_name = data.get("inputName")
+        safe_name = (
+            isinstance(input_name, str)
+            and input_name not in ("", ".", "..")
+            and "/" not in input_name
+            and "\\" not in input_name
+        )
+        if safe_name and (directory / input_name).is_file():
+            job.input_path = directory / input_name
+        else:
+            found = sorted(p for p in directory.glob("input*") if p.is_file())
+            job.input_path = found[0] if found else None
+        return job
 
     def to_dict(self, queue_position: int | None = None) -> dict:
-        elapsed = 0.0
-        if self._t0:
-            elapsed = (self._t1 or time.monotonic()) - self._t0
+        elapsed = self._elapsed_sec()
         return {
             "id": self.id,
             "kind": self.kind,
@@ -99,6 +183,18 @@ class Job:
             "error": self.error,
         }
 
+    def _elapsed_sec(self) -> float:
+        if self._t0 is not None:
+            return round((self._t1 or time.monotonic()) - self._t0, 1)
+        if not self.started_at:
+            return 0.0
+        try:
+            start = datetime.fromisoformat(self.started_at)
+            end = datetime.fromisoformat(self.finished_at) if self.finished_at else datetime.now(timezone.utc)
+            return round(max(0.0, (end - start).total_seconds()), 1)
+        except ValueError:
+            return 0.0
+
 
 Pipeline = Callable[[Job], Awaitable[None]]
 
@@ -117,6 +213,57 @@ class JobManager:
         self.jobs[job.id] = job
         self._waiting.append(job.id)
         self._queue.put_nowait(job.id)
+        job.save()
+
+    def load_persisted(self):
+        """data/jobs/*/job.json 을 읽어 메모리에 올린다. 끝나지 않은 작업은 다시 대기열에 넣는다."""
+        root = settings.data_dir / "jobs"
+        if not root.is_dir():
+            return
+        resume: list[Job] = []
+        loaded = 0
+        for path in sorted(root.glob("*/job.json")):
+            folder = path.parent
+            if not _JOB_ID.fullmatch(folder.name):
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or data.get("kind") not in ("image", "video"):
+                    raise ValueError("kind")
+                job = Job.from_snapshot(data, folder)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                log.exception("skip job %s", path)
+                continue
+            self.jobs[job.id] = job
+            loaded += 1
+            if job.status in ("queued", "running"):
+                resume.append(job)
+        resume.sort(key=lambda j: j.created_at)
+        for job in resume:
+            self._requeue(job)
+        if loaded:
+            log.info("loaded %d jobs, requeued %d", loaded, len(resume))
+
+    def _requeue(self, job: Job):
+        if job.input_path is None or not job.input_path.is_file():
+            job.status, job.error = "failed", "원본 파일을 찾을 수 없어 다시 실행할 수 없습니다."
+            job.started_at = job.started_at or _now_iso()
+            job.finished_at = _now_iso()
+            job.set_stage("failed", "실패")
+            return
+        job.status = "queued"
+        job.stage, job.stage_label = "queued", "대기 중"
+        job.progress = None
+        job.tokens = 0
+        job.result = None
+        job.files = []
+        job.error = None
+        job.started_at = None
+        job.finished_at = None
+        job.notice = _RESUME_NOTICE
+        job.save()
+        self._waiting.append(job.id)
+        self._queue.put_nowait(job.id)
 
     def queue_position(self, job: Job) -> int | None:
         return self._waiting.index(job.id) + 1 if job.id in self._waiting else None
@@ -128,6 +275,7 @@ class JobManager:
             self._waiting.remove(job_id)
             job = self.jobs[job_id]
             job.status, job.started_at, job._t0 = "running", _now_iso(), time.monotonic()
+            job.save()
             log.info("job %s start (%s %s)", job.id, job.kind, job.file_name)
             try:
                 await self._pipelines[job.kind](job)

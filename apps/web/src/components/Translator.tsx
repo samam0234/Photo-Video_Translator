@@ -6,6 +6,7 @@ import { useModeStore } from "@/store/mode-store";
 import type { Job, JobFile, Language, MediaKind } from "@/shared/contracts";
 
 const POLL_MS = 1500;
+const JOB_KEY = "pvt.jobId";
 
 const kindOf = (file: File): MediaKind | null =>
   file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") || file.type.startsWith("audio/") ? "video" : null;
@@ -31,9 +32,13 @@ export function Translator() {
 
   useEffect(() => {
     api.languages().then((r) => r.ok && setLanguages(r.data));
+    const saved = localStorage.getItem(JOB_KEY);
+    if (saved) void restore(saved);
     return () => {
       if (pollRef.current) clearTimeout(pollRef.current);
     };
+    // 마운트 때 한 번만 이전 작업을 이어 본다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
@@ -50,6 +55,17 @@ export function Translator() {
     setPreview(URL.createObjectURL(f));
     setJob(null);
     setError(null);
+    localStorage.removeItem(JOB_KEY);
+  };
+
+  const restore = async (id: string) => {
+    const r = await api.getJob(id);
+    if (!r.ok) {
+      if (r.error.code === "BAD_REQUEST") localStorage.removeItem(JOB_KEY);
+      return;
+    }
+    setJob(r.data);
+    if (r.data.status === "queued" || r.data.status === "running") poll(r.data.id);
   };
 
   /**
@@ -64,7 +80,7 @@ export function Translator() {
         setJob(r.data);
         if (r.data.status === "done" || r.data.status === "failed") return;
       } else if (r.error.code === "BAD_REQUEST") {
-        // 작업이 사라짐 (AI 서버 재시작 등) → 더 기다려도 결과가 없음
+        localStorage.removeItem(JOB_KEY);
         setError(`[${r.error.code}] ${r.error.message}`);
         return;
       } else {
@@ -86,6 +102,7 @@ export function Translator() {
       return;
     }
     setJob(r.data);
+    localStorage.setItem(JOB_KEY, r.data.id);
     poll(r.data.id);
   };
 
@@ -133,6 +150,7 @@ export function Translator() {
             </>
           )}
           {file && <p className="text-xs break-all text-muted">{file.name}</p>}
+          {!file && job && <p className="text-xs break-all text-muted">이어서 보는 작업: {job.fileName}</p>}
         </div>
 
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
