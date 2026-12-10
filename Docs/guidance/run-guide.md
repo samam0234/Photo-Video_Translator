@@ -87,5 +87,5 @@ npm install --prefix apps/desktop
 
 - 폴더 경로에 `&` 가 있어 `npx next ...` 처럼 직접 실행하면 실패한다. 항상 `npm run <스크립트>` 를 사용한다.
 - `npm run typecheck` 는 `dev` 또는 `build` 를 한 번 실행한 뒤에 사용한다.
-- AI 서버를 재시작하면 이전 작업은 조회할 수 없다 (결과 파일은 `apps/ai-server/data/jobs/` 에 남음).
+- AI 서버를 재시작해도 `job.json` 이 있는 작업은 다시 조회된다. 끝나지 않았던 작업은 원본 파일이 있으면 처음부터 다시 실행된다.
 - 설치 파일은 코드 서명이 없어 Windows SmartScreen 경고가 뜬다 ("추가 정보 → 실행").
