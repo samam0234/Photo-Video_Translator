@@ -5,6 +5,10 @@ import {
   type HealthInfo,
   type Job,
   type Language,
+  type LearnJob,
+  type LearnRequest,
+  type LearnSource,
+  type LexiconList,
   type MediaKind,
   type VideoTarget,
 } from "@/shared/contracts";
@@ -21,6 +25,8 @@ async function request<T>(input: string, init?: RequestInit): Promise<ApiRespons
     return { ok: false, error: { code: "UPSTREAM_ERROR", message: "서버에 연결할 수 없습니다." } };
   }
 }
+
+const adminHeaders = (token: string): Record<string, string> => (token ? { "x-admin-token": token } : {});
 
 export const api = {
   health: () => request<HealthInfo>("/api/health"),
@@ -46,5 +52,31 @@ export const api = {
     });
   },
   getJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`),
+  /* 웹 언어 학습 (운영자 화면). token = LEARN_ADMIN_TOKEN (개발 서버에서는 비워도 됨) */
+  learn: {
+    sources: (token: string) => request<LearnSource[]>("/api/learn/sources", { headers: adminHeaders(token) }),
+    addSource: (token: string, domain: string, note = "") =>
+      request<LearnSource>("/api/learn/sources", {
+        method: "POST",
+        headers: { ...adminHeaders(token), "content-type": "application/json" },
+        body: JSON.stringify({ domain, note }),
+      }),
+    removeSource: (token: string, id: number) =>
+      request<{ removed: number }>(`/api/learn/sources/${id}`, { method: "DELETE", headers: adminHeaders(token) }),
+    start: (token: string, body: LearnRequest) =>
+      request<LearnJob>("/api/learn", {
+        method: "POST",
+        headers: { ...adminHeaders(token), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    job: (id: string) => request<LearnJob>(`/api/jobs/${encodeURIComponent(id)}`),
+    entries: (token: string, params: { sourceLang?: string; targetLang?: string; q?: string; limit?: number } = {}) => {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") qs.set(k, String(v));
+      return request<LexiconList>(`/api/learn/entries?${qs}`, { headers: adminHeaders(token) });
+    },
+    removeEntry: (token: string, id: number) =>
+      request<{ removed: number }>(`/api/learn/entries/${id}`, { method: "DELETE", headers: adminHeaders(token) }),
+  },
   fileUrl: (id: string, name: string) => `/api/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`,
 };

@@ -16,7 +16,7 @@ const AI_DOWN = new ApiError(
   "AI 서버에 연결할 수 없습니다. 루트 폴더에서 `npm run ai` 로 AI 서버를 실행하세요.",
 );
 
-async function callAi(url: string, init?: RequestInit): Promise<Response> {
+export async function callAi(url: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(url, { cache: "no-store", ...init });
   } catch {
@@ -25,7 +25,7 @@ async function callAi(url: string, init?: RequestInit): Promise<Response> {
 }
 
 /** AI 서버 응답을 그대로 돌려준다 (봉투 형식이 같으므로 변환 불필요) */
-function passThrough(res: Response, extraHeaders: string[] = []): Response {
+export function passThrough(res: Response, extraHeaders: string[] = []): Response {
   const headers = new Headers();
   for (const name of ["content-type", "content-length", ...extraHeaders]) {
     const v = res.headers.get(name);

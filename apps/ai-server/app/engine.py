@@ -20,7 +20,12 @@ LOCAL_TAG = f"ollama:{settings.local_model}"
 
 
 async def chat_json(job: Job, prompt: str, *, media: list[bytes] | None = None, system: str | None = None, role: str) -> dict:
-    """role: "recognizer"(글자·음성 인식) | "translator"(번역) — 결과에 어느 엔진이 처리했는지 기록한다."""
+    """role: "recognizer"(글자·음성 인식) | "translator"(번역) — 결과에 어느 엔진이 처리했는지 기록한다.
+
+    번역 호출에는 웹에서 배운 용어집(job.lexicon_hint)을 지시 끝에 덧붙인다.
+    """
+    if role == "translator" and job.lexicon_hint:
+        system = f"{system}\n\n{job.lexicon_hint}" if system else job.lexicon_hint
     if job.mode == "online" and job.fallback is None:
         try:
             data = await cloud.chat_json(system + "\n\n" + prompt if system else prompt, media=media)

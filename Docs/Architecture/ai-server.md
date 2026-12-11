@@ -27,6 +27,7 @@
 | `app/media.py` | ffmpeg: 정보 확인, 음성 추출, 무음 구간 분할, SRT 작성, 자막 입히기 |
 | `app/langs.py` | 언어 이름, 언어별 폰트 (ko 맑은 고딕, ja Yu Gothic, zh Microsoft YaHei, th Leelawadee, 기타 Arial) |
 | `app/config.py` | 환경변수 (`.env.example` 참고) |
+| `app/crawler.py` · `app/learning.py` · `app/lexicon.py` | 웹 언어 학습: 허용 사이트만 안전하게 읽기, 표현 뽑기·확인, 용어집 저장 ([web-learning.md](web-learning.md)) |
 
 ## 3. API
 
@@ -38,6 +39,7 @@
 | `POST /jobs/{image\|video}` | form: `file`, `sourceLang`(auto), `targetLang`(ko), `targets`(영상만, `audio`·`onscreen` 쉼표 구분, 기본 `audio`) → 작업 생성 | 202 `Job` / 400 / 413 / 415 |
 | `GET /jobs/{id}` | 작업 상태 | 200 `Job` / 404 |
 | `GET /jobs/{id}/files/{name}` | 결과 파일 다운로드 (작업에 등록된 파일만, Range 지원) | 200·206 / 404 |
+| `/learn/*` | 웹 언어 학습 (허용 사이트·학습 작업·용어집). 학습 작업도 `kind:"learn"` 으로 같은 대기열 사용 | [web-learning.md](web-learning.md) §6 |
 
 Next.js 경로와의 대응: `/api/translate/{kind}` → `/jobs/{kind}`, `/api/jobs/{id}` → `/jobs/{id}`, `/api/jobs/{id}/files/{name}` → 같은 경로.
 

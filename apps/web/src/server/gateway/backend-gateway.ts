@@ -18,7 +18,7 @@ export async function routeToBackend(
   return forwardToMainBackend(req, backendPath);
 }
 
-const FORWARD_HEADERS = ["content-type", "authorization", "accept-language", MODE_HEADER];
+const FORWARD_HEADERS = ["content-type", "authorization", "accept-language", MODE_HEADER, "x-admin-token"];
 
 async function forwardToMainBackend(req: Request, backendPath: string): Promise<Response> {
   const target = new URL(backendPath, serverEnv.mainBackendUrl!);
