@@ -15,7 +15,7 @@ from .jobs import Job
 from .langs import font_for, lang_name
 from . import engine
 from .render import TextBox, refine_box, render_translated
-from .translate import translate_texts
+from .translate import normalize_ocr_line, translate_texts
 
 OCR_PROMPT = (
     "You are an OCR engine. Find every separate piece of text in the image (signs, labels, lines, captions).\n"
@@ -137,14 +137,20 @@ def clean_ocr_text(text: str) -> str:
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     lines = []
     for line in text.splitlines():
-        line = re.sub(r"[ \t]+", " ", line).strip()
-        if not line:
+        line = normalize_ocr_line(line)
+        if not line or _ocr_fragment(line):
             continue
         if lines and same_scene_text(lines[-1], line):
             lines[-1] = _prefer_text(lines[-1], line)
         else:
             lines.append(line)
     return "\n".join(lines)
+
+
+def _ocr_fragment(line: str) -> bool:
+    """한 글자 가나처럼 문장이 되지 않는 조각은 번역하지 않는다."""
+    compact = re.sub(r"\s+", "", line)
+    return bool(re.fullmatch(r"[\u3040-\u30ff]", compact))
 
 
 def group_frame_texts(
