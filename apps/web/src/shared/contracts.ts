@@ -105,7 +105,80 @@ export interface Job {
   result: TranslateResult | null;
   files: JobFile[];
   error: string | null;
+  lexiconUsed?: number; // 번역에 참고한 웹 학습 용어 수 (사용자 문장은 용어집에 저장하지 않음)
 }
+
+/* ------------------------------------------------------------------ 웹 언어 학습 (운영자용) */
+/**
+ * 운영자가 허용한 사이트에서만 실제로 쓰이는 표현을 배워 용어집(번역 메모리)에 쌓는다.
+ * 번역할 때 문장에 나오는 표현만 참고로 넣는다. 사용자가 올린 사진·영상·기록은 학습에 쓰지 않는다.
+ * AI 서버(apps/ai-server/app/lexicon.py, learning.py)와 같은 형식.
+ */
+export interface LearnSource {
+  id: number;
+  domain: string; // 예: ja.wikipedia.org — 하위 도메인 포함
+  note: string;
+  createdAt: string;
+}
+
+export type LexiconKind = "idiom" | "slang" | "phrase" | "term" | "name";
+
+export interface LexiconEntry {
+  id: number;
+  sourceLang: string;
+  targetLang: string;
+  term: string; // 원문 표현 (페이지에 실제로 있던 그대로)
+  translation: string;
+  kind: LexiconKind;
+  note: string;
+  example: string; // 페이지에서 가져온 짧은 예문 (120자 이하)
+  url: string; // 출처
+  domain: string;
+  seen: number; // 여러 페이지에서 본 횟수
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LexiconList {
+  total: number;
+  items: LexiconEntry[];
+  stats: {
+    entries: number;
+    sources: number;
+    pairs: { sourceLang: string; targetLang: string; count: number }[];
+  };
+}
+
+export interface LearnRequest {
+  domain: string; // 허용 목록에 있는 도메인
+  seeds?: string[]; // 시작 주소 (없으면 도메인 첫 페이지)
+  sourceLang: string; // 배울 언어 (auto 불가)
+  targetLang: string; // 번역 언어
+  maxPages?: number; // 1~30, 기본 5
+}
+
+export interface LearnPageLog {
+  url: string;
+  title?: string;
+  status: "learned" | "skipped";
+  reason?: string;
+  learned: number;
+  found?: number;
+}
+
+export interface LearnResult {
+  kind: "learn";
+  domain: string;
+  sourceLang: string;
+  targetLang: string;
+  pagesVisited: number;
+  learned: number; // 새로 배운 표현 수
+  pages: LearnPageLog[];
+  samples: Omit<LexiconEntry, "id" | "sourceLang" | "targetLang" | "url" | "domain" | "seen" | "createdAt" | "updatedAt">[];
+}
+
+/** 학습 작업. 번역 작업과 같은 대기열·조회 경로(/api/jobs/{id})를 쓴다 */
+export type LearnJob = Omit<Job, "kind" | "result"> & { kind: "learn"; result: LearnResult | null };
 
 export type ErrorCode =
   | "BAD_REQUEST"

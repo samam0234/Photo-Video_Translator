@@ -281,7 +281,8 @@ export function Translator() {
         {result?.segments && result.segments.length > 0 && <CueTimeline segments={result.segments} />}
         {result && (
           <p className="text-xs text-muted">
-            인식: {result.provider.recognizer} · 번역: {result.provider.translator} · 작업 {result.id.slice(0, 8)}
+            인식: {result.provider.recognizer} · 번역: {result.provider.translator}
+            {job?.lexiconUsed ? ` · 웹 학습 용어 ${job.lexiconUsed}개 참고` : ""} · 작업 {result.id.slice(0, 8)}
           </p>
         )}
       </section>

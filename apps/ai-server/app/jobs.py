@@ -60,7 +60,7 @@ def targets_from_snapshot(data: dict) -> list[str]:
 
 @dataclass
 class Job:
-    kind: str  # "image" | "video"
+    kind: str  # "image" | "video" | "learn"(웹 언어 학습)
     file_name: str
     source_lang: str
     target_lang: str
@@ -84,6 +84,9 @@ class Job:
     files: list[dict] = field(default_factory=list)
     error: str | None = None
     input_path: Path | None = None
+    # 번역에 참고한 용어집 (웹에서 배운 표현). 저장소에 쓰지 않고 이 작업에서만 쓴다
+    lexicon_hint: str | None = None
+    lexicon_used: int = 0
 
     @property
     def dir(self) -> Path:
@@ -135,6 +138,7 @@ class Job:
             "result": self.result,
             "files": self.files,
             "error": self.error,
+            "lexiconUsed": self.lexicon_used,
             "inputName": self.input_path.name if self.input_path else None,
         }
 
@@ -173,6 +177,7 @@ class Job:
             result=data.get("result") if isinstance(data.get("result"), dict) else None,
             files=data.get("files") if isinstance(data.get("files"), list) else [],
             error=data.get("error"),
+            lexicon_used=int(data.get("lexiconUsed") or 0),
         )
         job.targets = targets_from_snapshot(data)
         input_name = data.get("inputName")
@@ -214,6 +219,7 @@ class Job:
             "result": self.result,
             "files": self.files,
             "error": self.error,
+            "lexiconUsed": self.lexicon_used,
         }
 
     def _elapsed_sec(self) -> float:
@@ -261,7 +267,7 @@ class JobManager:
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(data, dict) or data.get("kind") not in ("image", "video"):
+                if not isinstance(data, dict) or data.get("kind") not in ("image", "video", "learn"):
                     raise ValueError("kind")
                 job = Job.from_snapshot(data, folder)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):

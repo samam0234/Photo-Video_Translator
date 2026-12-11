@@ -14,7 +14,7 @@
                    [Ollama :11434  gemma4:e4b]     이미지/음성 인식 + 번역 (시간 제한 없음)
 ```
 
-AI 서버 상세: [ai-server.md](ai-server.md) · 데스크톱 앱: [desktop-bundle.md](desktop-bundle.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
+AI 서버 상세: [ai-server.md](ai-server.md) · 웹 언어 학습: [web-learning.md](web-learning.md) · 데스크톱 앱: [desktop-bundle.md](desktop-bundle.md) · 백엔드 분리: [backend-split-policy.md](backend-split-policy.md)
 
 ## 2. Next.js 폴더 구조
 
