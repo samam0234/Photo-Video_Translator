@@ -5,12 +5,15 @@
 모든 응답은 Next.js 와 같은 봉투 형식: {"ok": true, "data": ...} / {"ok": false, "error": {"code", "message"}}
 """
 import asyncio
+import json
 import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, Header, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
 from .config import settings
@@ -18,11 +21,16 @@ from .jobs import Job, jobs, parse_targets
 from .cloud_client import cloud
 from .ollama_client import ollama
 from .pipelines import image_pipeline, video_pipeline
+from . import lexicon
+from .crawler import clean_url, host_allowed, normalize_domain
+from .learning import MAX_PAGES, learn_pipeline
+from .langs import LANG_NAMES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 jobs.register("image", image_pipeline)
 jobs.register("video", video_pipeline)
+jobs.register("learn", learn_pipeline)
 
 
 @asynccontextmanager
@@ -44,6 +52,11 @@ class ApiError(Exception):
 @app.exception_handler(ApiError)
 async def _api_error(_req: Request, exc: ApiError):
     return JSONResponse({"ok": False, "error": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(_req: Request, exc: RequestValidationError):
+    return JSONResponse({"ok": False, "error": {"code": "BAD_REQUEST", "message": "요청 형식이 올바르지 않습니다."}}, status_code=400)
 
 
 def ok(data, status: int = 200):
@@ -143,3 +156,73 @@ async def download(job_id: str, name: str):
     if not meta or not path.is_relative_to(job.dir.resolve()) or not path.is_file():
         raise ApiError(404, "BAD_REQUEST", "파일을 찾을 수 없습니다.")
     return FileResponse(path, media_type=meta["mime"], filename=name)
+
+
+# ------------------------------------------------------------------ 웹 언어 학습 (운영자용)
+# 허용 사이트에서만 언어 표현을 배워 용어집에 쌓는다. 사용자 업로드 데이터는 쓰지 않는다.
+@app.get("/learn/sources")
+async def learn_sources():
+    return ok(lexicon.list_sources())
+
+
+@app.post("/learn/sources", status_code=201)
+async def learn_add_source(body: dict = Body(...)):
+    try:
+        domain = normalize_domain(str(body.get("domain") or ""))
+    except ValueError as exc:
+        raise ApiError(400, "BAD_REQUEST", str(exc))
+    return ok(lexicon.add_source(domain, str(body.get("note") or "")), status=201)
+
+
+@app.delete("/learn/sources/{source_id}")
+async def learn_remove_source(source_id: int):
+    if not lexicon.remove_source(source_id):
+        raise ApiError(404, "BAD_REQUEST", "사이트를 찾을 수 없습니다.")
+    return ok({"removed": source_id})
+
+
+@app.post("/learn", status_code=202)
+async def learn_start(body: dict = Body(...)):
+    domain = str(body.get("domain") or "")
+    if domain not in lexicon.allowed_domains():
+        raise ApiError(400, "BAD_REQUEST", "허용 목록에 등록된 사이트만 학습할 수 있습니다.")
+    source, target = str(body.get("sourceLang") or ""), str(body.get("targetLang") or "")
+    if source not in LANG_NAMES or source == "auto" or target not in LANG_NAMES or target == "auto":
+        raise ApiError(400, "BAD_REQUEST", "배울 언어(sourceLang)와 번역 언어(targetLang)를 지정해야 합니다.")
+    if source == target:
+        raise ApiError(400, "BAD_REQUEST", "배울 언어와 번역 언어가 같습니다.")
+    seeds_raw = body.get("seeds") or []
+    if not isinstance(seeds_raw, list) or len(seeds_raw) > 20:
+        raise ApiError(400, "BAD_REQUEST", "시작 주소는 20개 이하의 목록이어야 합니다.")
+    seeds = []
+    for raw in seeds_raw:
+        url = clean_url(str(raw))
+        if not url.startswith(("http://", "https://")) or not host_allowed(urlsplit(url).hostname, [domain]):
+            raise ApiError(400, "BAD_REQUEST", f"시작 주소가 {domain} 에 속하지 않습니다: {raw}")
+        seeds.append(url)
+    try:
+        max_pages = max(1, min(int(body.get("maxPages") or 5), MAX_PAGES))
+    except (TypeError, ValueError):
+        raise ApiError(400, "BAD_REQUEST", "maxPages 는 숫자여야 합니다.")
+
+    job = Job(kind="learn", file_name=f"웹 학습: {domain}", source_lang=source, target_lang=target, mode="local")
+    job.dir.mkdir(parents=True, exist_ok=True)
+    job.input_path = job.dir / "input.json"
+    job.input_path.write_text(
+        json.dumps({"domain": domain, "seeds": seeds, "sourceLang": source, "targetLang": target, "maxPages": max_pages}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    jobs.submit(job)
+    return ok(job.to_dict(jobs.queue_position(job)), status=202)
+
+
+@app.get("/learn/entries")
+async def learn_entries(sourceLang: str | None = None, targetLang: str | None = None, q: str | None = None, limit: int = 200):
+    return ok({**lexicon.list_entries(sourceLang, targetLang, (q or "").strip()[:80] or None, limit), "stats": lexicon.stats()})
+
+
+@app.delete("/learn/entries/{entry_id}")
+async def learn_remove_entry(entry_id: int):
+    if not lexicon.remove_entry(entry_id):
+        raise ApiError(404, "BAD_REQUEST", "표현을 찾을 수 없습니다.")
+    return ok({"removed": entry_id})

@@ -8,7 +8,7 @@ import re
 
 from .jobs import Job
 from .langs import lang_name
-from . import engine
+from . import engine, lexicon
 
 BATCH = 12
 
@@ -152,6 +152,7 @@ def _lesson(target: str) -> str | None:
 async def translate_texts(job: Job, texts: list[str], source: str, target: str) -> list[str]:
     """순서와 개수를 유지해 번역하고, 어색하거나 원문과 어긋난 표현을 문장 단위로 고친다."""
     prepared = [normalize_ocr_line(text) for text in texts]
+    _attach_lexicon(job, prepared, source, target)
     out: list[str] = []
     for i in range(0, len(prepared), BATCH):
         chunk = prepared[i : i + BATCH]
@@ -168,6 +169,13 @@ async def translate_texts(job: Job, texts: list[str], source: str, target: str) 
                 translated[n] = await _match_level(job, src, line, source, target)
         out += translated
     return out
+
+
+def _attach_lexicon(job: Job, texts: list[str], source: str, target: str):
+    """웹에서 배운 표현 중 이 문장들에 나오는 것만 번역 지시에 붙인다 (읽기만 함)."""
+    hits = lexicon.lookup(texts, source, target)
+    job.lexicon_hint = lexicon.hint_text(hits)
+    job.lexicon_used = max(job.lexicon_used, len(hits))
 
 
 async def _translate_batch(job: Job, texts: list[str], source: str, target: str) -> list[str]:

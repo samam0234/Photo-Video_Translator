@@ -12,6 +12,12 @@ export const serverEnv = {
   /** FastAPI AI 서버 주소 (apps/ai-server). 로컬 모드의 모든 AI 처리를 담당. */
   aiServerUrl: (process.env.AI_SERVER_URL?.trim() || "http://127.0.0.1:8000").replace(/\/$/, ""),
   appVersion: process.env.npm_package_version ?? "0.1.0",
+  /**
+   * 웹 언어 학습(운영자 화면 /learn) 관리 토큰. 설정하면 요청 헤더 x-admin-token 이 같아야 한다.
+   * 비어 있으면 개발 서버(npm run dev)에서만 열리고, 프로덕션에서는 막힌다.
+   */
+  learnAdminToken: process.env.LEARN_ADMIN_TOKEN?.trim() || null,
+  isProduction: process.env.NODE_ENV === "production",
 };
 
 export const backendKind: "internal" | "external" = serverEnv.mainBackendUrl
