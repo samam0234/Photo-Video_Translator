@@ -59,44 +59,73 @@ def _write_txt(job: Job, original: str, translated: str):
 
 
 # ------------------------------------------------------------------ 이미지
-async def image_pipeline(job: Job):
-    job.set_stage("prepare", "이미지 준비 중")
-    img = ImageOps.exif_transpose(Image.open(job.input_path)).convert("RGB")
-    W, H = img.size
+def _image_inputs(job: Job) -> list[Path]:
+    from .bundle import extract_images, is_zip_file
+
+    path = job.input_path
+    if path is None:
+        raise media.MediaError("업로드한 파일이 없습니다.")
+    if is_zip_file(path):
+        return extract_images(path, job.dir / "unzipped", settings.max_upload_mb * 1024 * 1024)
+    return [path]
+
+
+async def _one_image(job: Job, path: Path, index: int, total: int) -> tuple[str, str, str]:
+    label = f" ({index}/{total})" if total > 1 else ""
+    job.set_stage("prepare", f"이미지 준비 중{label}", index, total)
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    width, height = img.size
     send = img.copy()
     send.thumbnail((1536, 1536))
     buf = io.BytesIO()
     send.save(buf, "PNG")  # JPEG 로 보내면 좌표가 크게 틀리는 경우가 확인됨 → PNG 사용
 
-    job.set_stage("ocr", f"글자 인식 중 ({engine.label(job)})")
+    job.set_stage("ocr", f"글자 인식 중 ({engine.label(job)}){label}", index, total)
     data = await engine.chat_json(job, OCR_PROMPT, media=[buf.getvalue()], role="recognizer")
     blocks = []
-    for b in data.get("blocks") or []:
-        text, box = str(b.get("text", "")).strip(), b.get("box_2d")
+    for block in data.get("blocks") or []:
+        text, box = str(block.get("text", "")).strip(), block.get("box_2d")
         if not text or not (isinstance(box, list) and len(box) == 4):
             continue
         y0, x0, y1, x1 = (max(0, min(1000, float(v))) / 1000 for v in box)
-        x0, y0, x1, y1 = int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H)
+        x0, y0, x1, y1 = int(x0 * width), int(y0 * height), int(x1 * width), int(y1 * height)
         if y1 - y0 < 2 or x1 - x0 < 2:
             continue
         blocks.append((text, refine_box(img, (x0, y0, x1, y1))))
     detected = job.source_lang if job.source_lang != "auto" else str(data.get("lang") or "und")
 
-    job.set_stage("translate", "번역 중")
-    translated = await translate_texts(job, [t for t, _ in blocks], job.source_lang, job.target_lang)
+    job.set_stage("translate", f"번역 중{label}", index, total)
+    translated = await translate_texts(job, [text for text, _ in blocks], job.source_lang, job.target_lang)
 
-    job.set_stage("render", "번역 이미지 만드는 중")
+    job.set_stage("render", f"번역 이미지 만드는 중{label}", index, total)
     font_path, _ = font_for(job.target_lang)
-    boxes = [TextBox(box, tr) for (_, box), tr in zip(blocks, translated)]
-    out = await asyncio.to_thread(render_translated, img, boxes, font_path)
-    out_name = f"{_stem(job)}_{job.target_lang}.png"
-    out.save(job.dir / out_name)
-    job.add_file(out_name, "번역 이미지 (PNG)", "image/png")
+    boxes = [TextBox(box, line) for (_, box), line in zip(blocks, translated)]
+    rendered = await asyncio.to_thread(render_translated, img, boxes, font_path)
+    stem = Path(path.name).stem or "image"
+    prefix = f"{index:02d}_" if total > 1 else ""
+    out_name = f"{prefix}{stem}_{job.target_lang}.png"
+    rendered.save(job.dir / out_name)
+    job.add_file(out_name, f"번역 이미지 {index}/{total} (PNG)" if total > 1 else "번역 이미지 (PNG)", "image/png")
+    return "\n".join(text for text, _ in blocks), "\n".join(translated), detected
 
-    original_text = "\n".join(t for t, _ in blocks)
-    translated_text = "\n".join(translated)
+
+async def image_pipeline(job: Job):
+    paths = await asyncio.to_thread(_image_inputs, job)
+    originals: list[str] = []
+    translateds: list[str] = []
+    detected = job.source_lang
+    total = len(paths)
+    for index, path in enumerate(paths, 1):
+        original, translated, lang = await _one_image(job, path, index, total)
+        title = Path(path.name).stem
+        originals.append(f"[{title}]\n{original}" if total > 1 else original)
+        translateds.append(f"[{title}]\n{translated}" if total > 1 else translated)
+        if detected in ("auto", "und", "") and lang not in ("", "und"):
+            detected = lang
+    original_text = "\n\n".join(originals)
+    translated_text = "\n\n".join(translateds)
     _write_txt(job, original_text, translated_text)
-    job.result = _result(job, detected, original_text, translated_text)
+    job.result = _result(job, detected if detected != "auto" else "und", original_text, translated_text)
 
 
 def _norm_text(text: str) -> str:

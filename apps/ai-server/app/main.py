@@ -14,8 +14,9 @@ from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
+from .bundle import build_archive
 from .config import settings
 from .jobs import Job, jobs, parse_targets
 from .cloud_client import cloud
@@ -73,6 +74,7 @@ ACCEPT = {
     "image": lambda m: m.startswith("image/"),
     "video": lambda m: m.startswith("video/") or m.startswith("audio/"),
 }
+ZIP_MIME = {"application/zip", "application/x-zip-compressed", "multipart/x-zip"}
 
 
 @app.get("/health")
@@ -98,7 +100,9 @@ async def create_job(
     if kind not in ACCEPT:
         raise ApiError(404, "BAD_REQUEST", f"알 수 없는 종류: {kind}")
     mime = file.content_type or ""
-    if not ACCEPT[kind](mime):
+    filename = file.filename or ""
+    zip_upload = kind == "image" and (mime in ZIP_MIME or filename.lower().endswith(".zip"))
+    if not zip_upload and not ACCEPT[kind](mime):
         raise ApiError(415, "UNSUPPORTED_MEDIA", f"지원하지 않는 파일 형식입니다: {mime or '알 수 없음'}")
     if mode not in ("local", "online"):
         raise ApiError(400, "BAD_REQUEST", f"알 수 없는 모드: {mode}")
@@ -118,7 +122,7 @@ async def create_job(
         targets=picked,
     )
     job.dir.mkdir(parents=True, exist_ok=True)
-    suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(job.file_name).suffix)[:10] or ".bin"
+    suffix = ".zip" if zip_upload else (re.sub(r"[^A-Za-z0-9.]", "", Path(job.file_name).suffix)[:10] or ".bin")
     job.input_path = job.dir / f"input{suffix}"
 
     limit, size = settings.max_upload_mb * 1024 * 1024, 0
@@ -156,6 +160,20 @@ async def download(job_id: str, name: str):
     if not meta or not path.is_relative_to(job.dir.resolve()) or not path.is_file():
         raise ApiError(404, "BAD_REQUEST", "파일을 찾을 수 없습니다.")
     return FileResponse(path, media_type=meta["mime"], filename=name)
+
+
+@app.get("/jobs/{job_id}/archive")
+async def archive(job_id: str):
+    """완료된 작업의 원본 사진과 결과를 LZMA로 내려준다. ZIP보다 작고, 풀어 보면 원본 픽셀이다."""
+    job = _get(job_id)
+    if job.status != "done":
+        raise ApiError(409, "BAD_REQUEST", "완료된 번역만 저장할 수 있습니다.")
+    data = await asyncio.to_thread(build_archive, job)
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{job.id}.pvx"'},
+    )
 
 
 # ------------------------------------------------------------------ 웹 언어 학습 (운영자용)

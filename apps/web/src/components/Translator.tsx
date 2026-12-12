@@ -2,14 +2,27 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
+import { forgetRecent, listRecent, markSaved, rememberJob, type RecentRecord } from "@/lib/local-history";
+import { chooseDrive, chooseFolder, deleteArchiveFile, folderName, folderPickerAvailable, prepareFolder, readArchiveFile, saveArchiveFile, storedFolderLabel } from "@/lib/local-folder";
+import { readZip } from "@/lib/zip-read";
 import { useModeStore } from "@/store/mode-store";
-import type { Job, JobFile, Language, MediaKind, Segment, VideoTarget } from "@/shared/contracts";
+import type { Job, JobFile, Language, LocalDrive, MediaKind, Segment, VideoTarget } from "@/shared/contracts";
 
 const POLL_MS = 1500;
 const JOB_KEY = "pvt.jobId";
 
+const isZipFile = (file: File) =>
+  file.type === "application/zip" || file.type === "application/x-zip-compressed" || file.name.toLowerCase().endsWith(".zip");
+
 const kindOf = (file: File): MediaKind | null =>
-  file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") || file.type.startsWith("audio/") ? "video" : null;
+  file.type.startsWith("image/") || isZipFile(file)
+    ? "image"
+    : file.type.startsWith("video/") || file.type.startsWith("audio/")
+      ? "video"
+      : null;
+
+type PackedFile = { name: string; label: string; mime: string; url: string };
+type PackedRecord = { fileName: string; originalText: string; translatedText: string; files: PackedFile[] };
 
 const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const fmtTime = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${s.toFixed(0)}초`);
@@ -41,6 +54,14 @@ export function Translator() {
   const [error, setError] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [recent, setRecent] = useState<RecentRecord[]>([]);
+  const [folder, setFolder] = useState<string | null>(null);
+  const [drives, setDrives] = useState<LocalDrive[]>([]);
+  const [localPack, setLocalPack] = useState<PackedRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [viewingId, setViewingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -48,6 +69,10 @@ export function Translator() {
     api.languages().then((r) => r.ok && setLanguages(r.data));
     const saved = localStorage.getItem(JOB_KEY);
     if (saved) void restore(saved);
+    setRecent(listRecent());
+    setFolder(storedFolderLabel());
+    folderName().then((name) => name && setFolder(name)).catch(() => undefined);
+    api.localDrives().then((r) => r.ok && setDrives(r.data)).catch(() => undefined);
     return () => {
       if (pollRef.current) clearTimeout(pollRef.current);
     };
@@ -56,6 +81,7 @@ export function Translator() {
   }, []);
 
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
+  useEffect(() => () => localPack?.files.forEach((item) => URL.revokeObjectURL(item.url)), [localPack]);
 
   const running = submitting || job?.status === "queued" || job?.status === "running";
 
@@ -118,6 +144,10 @@ export function Translator() {
       if (r.ok) {
         setReconnecting(false);
         setJob(r.data);
+        if (r.data.status === "done") {
+          rememberJob(r.data);
+          setRecent(listRecent());
+        }
         if (r.data.status === "done" || r.data.status === "failed") return;
       } else if (r.error.code === "BAD_REQUEST") {
         localStorage.removeItem(JOB_KEY);
@@ -146,9 +176,130 @@ export function Translator() {
       setError(`[${r.error.code}] ${r.error.message}`);
       return;
     }
+    setLocalPack(null);
     setJob(r.data);
     localStorage.setItem(JOB_KEY, r.data.id);
     poll(r.data.id);
+  };
+
+  const pickFolder = async () => {
+    try {
+      setFolder(await chooseFolder());
+      setError(null);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setError("폴더가 지정되지 않았습니다. 창을 닫았거나, 드라이브 최상위(D:\\)는 브라우저가 거절한 경우입니다. 아래 드라이브 버튼을 누르세요.");
+        return;
+      }
+      setError(err instanceof Error ? err.message : "저장 폴더를 지정할 수 없습니다.");
+    }
+  };
+
+  const pickDrive = async (drivePath: string) => {
+    try {
+      setFolder(await chooseDrive(drivePath));
+      setError(null);
+      setSavedNote(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "드라이브를 지정할 수 없습니다.");
+    }
+  };
+
+  const saveLocally = async () => {
+    if (!job || job.status !== "done" || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const folderLabel = await prepareFolder();
+      setFolder(folderLabel);
+      const res = await fetch(api.archiveUrl(job.id));
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        throw new Error(body?.error?.message || "압축 기록을 만들지 못했습니다.");
+      }
+      const name = `${job.id}.pvx`;
+      await saveArchiveFile(name, await res.blob());
+      markSaved(job.id, name);
+      setRecent(listRecent());
+      setSavedNote(`${folderLabel} 폴더에 ${name} 으로 저장했습니다.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "이 컴퓨터에 저장하지 못했습니다.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeRecent = async (item: RecentRecord) => {
+    setError(null);
+    try {
+      if (item.savedFile) await deleteArchiveFile(item.savedFile);
+      forgetRecent(item.id);
+      setRecent(listRecent());
+      setPendingDeleteId(null);
+      if (job?.id === item.id || viewingId === item.id || localStorage.getItem(JOB_KEY) === item.id) {
+        setJob(null);
+        setLocalPack(null);
+        setViewingId(null);
+        setSavedNote(null);
+        localStorage.removeItem(JOB_KEY);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "기록을 삭제하지 못했습니다.");
+    }
+  };
+
+  const openRecent = async (item: RecentRecord) => {
+    setError(null);
+    setSavedNote(null);
+    setPendingDeleteId(null);
+    setViewingId(item.id);
+    if (item.savedFile) {
+      try {
+        const entries = await readZip(await readArchiveFile(item.savedFile));
+        const recordEntry = entries.find((entry) => entry.name === "record.json");
+        if (!recordEntry) throw new Error("기록 정보가 없습니다.");
+        const meta = JSON.parse(new TextDecoder().decode(recordEntry.data)) as {
+          fileName: string;
+          originalText: string;
+          translatedText: string;
+          files: { name: string; label: string; mime: string }[];
+        };
+        const files = meta.files.flatMap((fileInfo) => {
+          const entry = entries.find((candidate) => candidate.name === fileInfo.name);
+          if (!entry) return [];
+          const copy = new Uint8Array(entry.data);
+          const url = URL.createObjectURL(new Blob([copy.buffer], { type: fileInfo.mime }));
+          return [{ ...fileInfo, url }];
+        });
+        setJob(null);
+        setLocalPack({
+          fileName: meta.fileName,
+          originalText: meta.originalText,
+          translatedText: meta.translatedText,
+          files,
+        });
+        return;
+      } catch (err) {
+        const remote = await api.getJob(item.id);
+        if (remote.ok && remote.data.status === "done") {
+          setLocalPack(null);
+          setJob(remote.data);
+          localStorage.setItem(JOB_KEY, item.id);
+          setError("저장 기록을 열지 못해 서버에 남은 결과를 표시합니다.");
+          return;
+        }
+        setError(err instanceof Error ? err.message : "저장 기록을 열 수 없습니다.");
+        return;
+      }
+    }
+    const remote = await api.getJob(item.id);
+    if (remote.ok && remote.data.status === "done") {
+      setLocalPack(null);
+      setJob(remote.data);
+      localStorage.setItem(JOB_KEY, item.id);
+      return;
+    }
+    setError("서버에 결과가 없고, 이 컴퓨터에 저장한 기록도 없습니다.");
   };
 
   const kind = file ? kindOf(file) : null;
@@ -216,10 +367,11 @@ export function Translator() {
           <input
             ref={inputRef}
             type="file"
-            accept={mediaMode === "image" ? "image/*" : "video/*,audio/*"}
+            accept={mediaMode === "image" ? "image/*,.zip,application/zip" : "video/*,audio/*"}
             className="hidden"
             onChange={(e) => pick(e.target.files?.[0])}
           />
+          {file && isZipFile(file) && <p className="text-sm font-medium">사진 묶음 (ZIP)</p>}
           {preview && kind === "image" && (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={preview} alt="업로드한 이미지 미리보기" className="max-h-64 rounded-lg object-contain" />
@@ -231,7 +383,7 @@ export function Translator() {
             <>
               <p className="font-medium">파일을 끌어다 놓거나 클릭해서 선택</p>
               <p className="text-xs text-muted">
-                {mediaMode === "image" ? "이미지(JPG, PNG…)" : "영상(MP4, 2GB까지) · 음성(MP3, WAV…)"}
+                {mediaMode === "image" ? "이미지(JPG, PNG…) 또는 사진 ZIP" : "영상(MP4, 2GB까지) · 음성(MP3, WAV…)"}
               </p>
             </>
           )}
@@ -262,6 +414,45 @@ export function Translator() {
           현재 모드: <b className="text-fg">{mode === "local" ? "로컬 (gemma4:e4b)" : "온라인"}</b>
           {mode === "online" && " — 온라인 모드(클라우드 API)는 작업 보류 중입니다."}
         </p>
+        {mode === "local" && (
+          <div className="space-y-2 rounded-xl border border-line p-3 text-sm">
+            <p className="text-xs text-muted">
+              최근 목록은 이 브라우저에 남습니다. 컴퓨터에 남기려면 폴더를 지정한 뒤 기록을 저장하세요. 저장 파일은 ZIP보다 작은 LZMA이고, 기록 보기는 원본 사진을 그대로 엽니다.
+            </p>
+            <p className="text-sm">
+              저장 폴더: <b>{folder || "아직 지정되지 않음"}</b>
+            </p>
+            {drives.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {drives.map((drive) => (
+                  <button
+                    key={drive.id}
+                    type="button"
+                    onClick={() => pickDrive(drive.path)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium hover:border-accent ${folder?.replace(/[\\/]+$/, "").toLowerCase() === drive.path.replace(/[\\/]+$/, "").toLowerCase() ? "border-accent text-accent" : "border-line"}`}
+                  >
+                    {drive.label} 드라이브
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-muted">드라이브 전체는 폴더 창이 받지 않습니다. D: 드라이브 버튼을 누르면 그 드라이브에 저장합니다.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={pickFolder} className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:border-accent">
+                {folder ? "저장 폴더 변경" : "저장 폴더 지정"}
+              </button>
+              <button
+                type="button"
+                onClick={saveLocally}
+                disabled={!job || job.status !== "done" || saving || (!folder && !folderPickerAvailable())}
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:border-accent disabled:opacity-40"
+              >
+                {saving ? "압축 저장 중…" : "이 번역을 컴퓨터에 저장"}
+              </button>
+            </div>
+            {savedNote && <p className="text-xs text-ok">{savedNote}</p>}
+          </div>
+        )}
         {error && <p className="rounded-lg bg-bad/10 px-3 py-2 text-sm text-bad">{error}</p>}
         {job && <JobProgress job={job} reconnecting={reconnecting} />}
       </section>
@@ -273,10 +464,40 @@ export function Translator() {
             ⚠ 지금 결과는 실제 AI 가 아닌 <b>Mock(가짜) 데이터</b>입니다.
           </p>
         )}
-        {job && job.files.length > 0 && <ResultFiles job={job} />}
+        {recent.length > 0 && (
+          <div className="rounded-xl border border-line bg-surface p-3">
+            <h2 className="text-sm font-semibold">최근 번역</h2>
+            <ul className="mt-2 space-y-1">
+              {recent.map((item) => (
+                <li key={item.id} className="flex items-center gap-1">
+                  <button type="button" onClick={() => openRecent(item)} className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-line/40">
+                    <span className="font-medium">{item.fileName}</span>
+                    <span className="ml-2 text-muted">{item.savedFile ? "기록 보기 · 이 컴퓨터" : "기록 보기"}</span>
+                  </button>
+                  {pendingDeleteId === item.id ? (
+                    <>
+                      <button type="button" onClick={() => removeRecent(item)} className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-medium text-bad hover:bg-bad/10">
+                        확인
+                      </button>
+                      <button type="button" onClick={() => setPendingDeleteId(null)} className="shrink-0 rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-line/40">
+                        취소
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" onClick={() => setPendingDeleteId(item.id)} className="shrink-0 rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-bad/10 hover:text-bad">
+                      삭제
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {localPack && <PackedFiles pack={localPack} />}
+        {job && job.files.length > 0 && !localPack && <ResultFiles job={job} />}
         <div className="grid gap-3 sm:grid-cols-2">
-          <TextPanel title={`원문${result ? ` (${result.sourceLang})` : ""}`} text={result?.originalText} />
-          <TextPanel title={`번역${result ? ` (${result.targetLang})` : ""}`} text={result?.translatedText} />
+          <TextPanel title={`원문${result ? ` (${result.sourceLang})` : ""}`} text={localPack?.originalText ?? result?.originalText} />
+          <TextPanel title={`번역${result ? ` (${result.targetLang})` : ""}`} text={localPack?.translatedText ?? result?.translatedText} />
         </div>
         {result?.segments && result.segments.length > 0 && <CueTimeline segments={result.segments} />}
         {result && (
@@ -332,17 +553,17 @@ function JobProgress({ job, reconnecting }: { job: Job; reconnecting: boolean })
 }
 
 function ResultFiles({ job }: { job: Job }) {
-  const media = job.files.find((f) => f.mime.startsWith("image/") || f.mime.startsWith("video/"));
+  const video = job.files.find((file) => file.mime.startsWith("video/"));
   return (
     <div className="space-y-3 rounded-xl border border-line bg-surface p-3">
       <h2 className="text-sm font-semibold">번역 결과 파일</h2>
-      {media?.mime.startsWith("image/") && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={api.fileUrl(job.id, media.name)} alt="번역된 이미지" className="max-h-80 w-full rounded-lg object-contain" />
-      )}
-      {media?.mime.startsWith("video/") && (
-        <video src={api.fileUrl(job.id, media.name)} controls className="max-h-80 w-full rounded-lg bg-black" />
-      )}
+      {job.files
+        .filter((file) => file.mime.startsWith("image/"))
+        .map((file) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img key={file.name} src={api.fileUrl(job.id, file.name)} alt={file.label} className="max-h-80 w-full rounded-lg object-contain" />
+        ))}
+      {video && <video src={api.fileUrl(job.id, video.name)} controls className="max-h-80 w-full rounded-lg bg-black" />}
       <ul className="flex flex-wrap gap-2">
         {job.files.map((f: JobFile) => (
           <li key={f.name}>
@@ -356,6 +577,36 @@ function ResultFiles({ job }: { job: Job }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function PackedFiles({ pack }: { pack: PackedRecord }) {
+  const originals = pack.files.filter((file) => file.name.startsWith("original/") && file.mime.startsWith("image/"));
+  const translated = pack.files.filter((file) => !file.name.startsWith("original/") && file.mime.startsWith("image/"));
+  const video = pack.files.find((file) => file.mime.startsWith("video/"));
+  return (
+    <div className="space-y-4 rounded-xl border border-line bg-surface p-3">
+      <h2 className="text-sm font-semibold">저장한 기록 · {pack.fileName}</h2>
+      {originals.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-medium text-muted">원본</h3>
+          {originals.map((file) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={file.name} src={file.url} alt="원본 사진" className="max-h-[70vh] w-full rounded-lg bg-white object-contain" />
+          ))}
+        </div>
+      )}
+      {translated.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-medium text-muted">번역 결과</h3>
+          {translated.map((file) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={file.name} src={file.url} alt={file.label} className="max-h-[70vh] w-full rounded-lg bg-white object-contain" />
+          ))}
+        </div>
+      )}
+      {video && <video src={video.url} controls className="max-h-[70vh] w-full rounded-lg bg-black" />}
     </div>
   );
 }

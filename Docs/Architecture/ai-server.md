@@ -36,7 +36,8 @@
 | 메서드·경로 | 설명 | 응답 |
 |-------------|------|------|
 | `GET /health` | 모델 이름, Ollama 연결·모델 설치 여부, 대기 작업 수 | 200 |
-| `POST /jobs/{image\|video}` | form: `file`, `sourceLang`(auto), `targetLang`(ko), `targets`(영상만, `audio`·`onscreen` 쉼표 구분, 기본 `audio`) → 작업 생성 | 202 `Job` / 400 / 413 / 415 |
+| `POST /jobs/{image\|video}` | form: `file`(사진은 이미지 또는 이미지 ZIP), `sourceLang`(auto), `targetLang`(ko), `targets`(영상만, `audio`·`onscreen` 쉼표 구분, 기본 `audio`) → 작업 생성 | 202 `Job` / 400 / 413 / 415 |
+| `GET /jobs/{id}/archive` | 완료된 작업의 원본 사진과 결과를 LZMA(ZIP보다 작음)로 | 200 `application/octet-stream` / 404 / 409 |
 | `GET /jobs/{id}` | 작업 상태 | 200 `Job` / 404 |
 | `GET /jobs/{id}/files/{name}` | 결과 파일 다운로드 (작업에 등록된 파일만, Range 지원) | 200·206 / 404 |
 | `/learn/*` | 웹 언어 학습 (허용 사이트·학습 작업·용어집). 학습 작업도 `kind:"learn"` 으로 같은 대기열 사용 | [web-learning.md](web-learning.md) §6 |
