@@ -180,6 +180,19 @@ export interface LearnResult {
 /** 학습 작업. 번역 작업과 같은 대기열·조회 경로(/api/jobs/{id})를 쓴다 */
 export type LearnJob = Omit<Job, "kind" | "result"> & { kind: "learn"; result: LearnResult | null };
 
+/** 이 컴퓨터의 드라이브. path 는 그 드라이브 최상위 (예: D:\\) */
+export interface LocalDrive {
+  id: string;
+  label: string;
+  path: string;
+}
+
+/** 로컬 모드에서 기록을 쓸 폴더. 드라이브 최상위도 포함한다. */
+export interface LocalFolder {
+  path: string;
+  label: string;
+}
+
 export type ErrorCode =
   | "BAD_REQUEST"
   | "UNSUPPORTED_MEDIA"

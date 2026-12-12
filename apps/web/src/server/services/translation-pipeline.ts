@@ -53,6 +53,12 @@ export async function getJob(id: string): Promise<Response> {
   return passThrough(await callAi(`${serverEnv.aiServerUrl}/jobs/${encodeURIComponent(id)}`));
 }
 
+/** 완료된 작업의 원본 사진과 결과를 LZMA(.pvx)로 받는다. */
+export async function getJobArchive(id: string): Promise<Response> {
+  const res = await callAi(`${serverEnv.aiServerUrl}/jobs/${encodeURIComponent(id)}/archive`);
+  return passThrough(res, ["content-disposition"]);
+}
+
 /** 결과 파일 다운로드. Range 를 전달해 영상 미리보기에서 구간 이동(탐색)이 되게 한다. */
 export async function getJobFile(req: Request, id: string, name: string): Promise<Response> {
   const headers: HeadersInit = {};
