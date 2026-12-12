@@ -80,3 +80,4 @@ apps/web/src
 | 온라인 요청 거절 (작업 보류·로그인 미구현) | `server/guards/mode-guard.ts` (401) |
 | 온라인 API 끊김 → 로컬 자동 전환 | `apps/ai-server/app/engine.py` (Next.js 는 `x-app-mode` 헤더 전달) |
 | (임시) 클라우드 연동 전까지 gemma4:e4b(Ollama) 만 사용. 최종 정의는 desktop-bundle.md §2 | `apps/ai-server` (Ollama 만 호출) |
+| 로컬 모드 저장 폴더. 드라이브 최상위(`D:\`)는 브라우저 폴더 창이 이름을 비우거나 거절하므로, 이 PC의 Next.js 가 드라이브를 확인하고 `.pvx` 를 쓴다. 최근 목록 삭제는 브라우저 기록과 그 파일을 지운다 | `GET/POST/DELETE /api/local-storage/*`, `server/services/local-storage.ts` |

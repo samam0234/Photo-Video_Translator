@@ -9,6 +9,8 @@ import {
   type LearnRequest,
   type LearnSource,
   type LexiconList,
+  type LocalDrive,
+  type LocalFolder,
   type MediaKind,
   type VideoTarget,
 } from "@/shared/contracts";
@@ -52,6 +54,22 @@ export const api = {
     });
   },
   getJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`),
+  archiveUrl: (id: string) => `/api/jobs/${encodeURIComponent(id)}/archive`,
+  localDrives: () => request<LocalDrive[]>("/api/local-storage/drives"),
+  selectLocalFolder: (folderPath: string) =>
+    request<LocalFolder>("/api/local-storage/folder", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: folderPath }),
+    }),
+  findLocalMark: (name: string) =>
+    request<LocalFolder>("/api/local-storage/mark", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  localFileUrl: (folderPath: string, name: string) =>
+    `/api/local-storage/file?path=${encodeURIComponent(folderPath)}&name=${encodeURIComponent(name)}`,
   /* 웹 언어 학습 (운영자 화면). token = LEARN_ADMIN_TOKEN (개발 서버에서는 비워도 됨) */
   learn: {
     sources: (token: string) => request<LearnSource[]>("/api/learn/sources", { headers: adminHeaders(token) }),
