@@ -18,12 +18,14 @@ from .render import TextBox, refine_box, render_translated
 from .translate import normalize_ocr_line, translate_texts
 
 OCR_PROMPT = (
-    "You are an OCR engine. Find every separate piece of text in the image (signs, labels, lines, captions).\n"
-    "For each piece give the exact text as written (do not translate) and its bounding box.\n"
+    "You are an OCR engine. Read every visible text string in the image.\n"
+    "Do not skip small print, corner text, captions, labels, numbers, watermarks, or a second line.\n"
+    "Do not summarize, do not translate, and do not leave a line out because it looks unimportant.\n"
+    "For each line give the exact text as written and its bounding box.\n"
     'Return JSON only: {"lang": "<ISO 639-1 code of the main text>", '
     '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
-    "box_2d is normalized to 0-1000 with y first. Make exactly one block per text line "
-    "(words on the same line belong to one block; different lines are different blocks).\n"
+    "box_2d is normalized to 0-1000 with y first. One block per text line "
+    "(words on the same line are one block; a different line is a different block).\n"
     'If there is no text return {"lang": "und", "blocks": []}.'
 )
 
@@ -70,36 +72,153 @@ def _image_inputs(job: Job) -> list[Path]:
     return [path]
 
 
-async def _one_image(job: Job, path: Path, index: int, total: int) -> tuple[str, str, str]:
-    label = f" ({index}/{total})" if total > 1 else ""
-    job.set_stage("prepare", f"이미지 준비 중{label}", index, total)
-    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-    width, height = img.size
+def ocr_views(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
+    """전체와, 큰 그림이면 겹치는 위·아래 또는 왼쪽·오른쪽. (x, y, w, h) 픽셀."""
+    w, h = size
+    views = [(0, 0, w, h)]
+    if max(w, h) < 1000 or w < 2 or h < 2:
+        return views
+    if h >= w:
+        span = max(1, int(h * 0.62))
+        views.append((0, 0, w, span))
+        views.append((0, h - span, w, span))
+    else:
+        span = max(1, int(w * 0.62))
+        views.append((0, 0, span, h))
+        views.append((w - span, 0, span, h))
+    return views
+
+
+def map_box(box_2d, origin: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """모델의 0-1000 좌표를 전체 이미지 픽셀로 옮긴다. 글자 크기가 아니면 None."""
+    if not (isinstance(box_2d, list) and len(box_2d) == 4):
+        return None
+    ox, oy, tw, th = origin
+    try:
+        y0, x0, y1, x1 = (max(0.0, min(1000.0, float(v))) / 1000 for v in box_2d)
+    except (TypeError, ValueError):
+        return None
+    px0, py0 = ox + int(x0 * tw), oy + int(y0 * th)
+    px1, py1 = ox + int(x1 * tw), oy + int(y1 * th)
+    if px1 - px0 < 2 or py1 - py0 < 2:
+        return None
+    return (px0, py0, px1, py1)
+
+
+def text_already_kept(text: str, kept: list[str]) -> bool:
+    """같은 줄만 걸러 낸다. 글자만 조금 다른 다른 문장은 남긴다."""
+    n = _norm_text(text)
+    if not n:
+        return True
+    for old in kept:
+        o = _norm_text(old)
+        if not o:
+            continue
+        if n == o:
+            return True
+        if min(len(n), len(o)) >= 8 and SequenceMatcher(None, n, o).ratio() >= 0.92:
+            return True
+    return False
+
+
+def _missing_prompt(found: list[str]) -> str:
+    listed = "\n".join(f"- {line}" for line in found[:80]) or "(none)"
+    return (
+        "These lines were already read from the image:\n"
+        f"{listed}\n"
+        "Look again. Return only visible text that is not in the list above.\n"
+        "Do not repeat a listed line and do not translate. "
+        'If nothing is missing return {"lang": "und", "blocks": []}.\n'
+        'JSON only: {"lang": "<ISO 639-1>", "blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
+        "box_2d is 0-1000 with y first. One block per missing line."
+    )
+
+
+def _png_of(img: Image.Image) -> bytes:
     send = img.copy()
     send.thumbnail((1536, 1536))
     buf = io.BytesIO()
     send.save(buf, "PNG")  # JPEG 로 보내면 좌표가 크게 틀리는 경우가 확인됨 → PNG 사용
+    return buf.getvalue()
 
-    job.set_stage("ocr", f"글자 인식 중 ({engine.label(job)}){label}", index, total)
-    data = await engine.chat_json(job, OCR_PROMPT, media=[buf.getvalue()], role="recognizer")
-    blocks = []
+
+def _blocks_from(data: dict, origin: tuple[int, int, int, int]) -> list[tuple[str, tuple[int, int, int, int] | None]]:
+    parsed: list[tuple[str, tuple[int, int, int, int] | None]] = []
     for block in data.get("blocks") or []:
-        text, box = str(block.get("text", "")).strip(), block.get("box_2d")
-        if not text or not (isinstance(box, list) and len(box) == 4):
+        text = normalize_ocr_line(str(block.get("text", "")))
+        if not text:
             continue
-        y0, x0, y1, x1 = (max(0, min(1000, float(v))) / 1000 for v in box)
-        x0, y0, x1, y1 = int(x0 * width), int(y0 * height), int(x1 * width), int(y1 * height)
-        if y1 - y0 < 2 or x1 - x0 < 2:
-            continue
-        blocks.append((text, refine_box(img, (x0, y0, x1, y1))))
-    detected = job.source_lang if job.source_lang != "auto" else str(data.get("lang") or "und")
+        parsed.append((text, map_box(block.get("box_2d"), origin)))
+    return parsed
+
+
+def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: list[tuple[str, tuple | None]]):
+    """새 줄은 추가하고, 같은 줄인데 좌표가 새로 생기면 좌표만 채운다."""
+    for text, box in incoming:
+        for i, (old, old_box) in enumerate(kept):
+            if not text_already_kept(text, [old]):
+                continue
+            if old_box is None and box is not None:
+                kept[i] = (_prefer_text(old, text), refine_box(img, box))
+            elif box is not None and len(_norm_text(text)) > len(_norm_text(old)):
+                kept[i] = (text, refine_box(img, box))
+            break
+        else:
+            kept.append((text, refine_box(img, box) if box else None))
+
+
+async def _scan(job: Job, img: Image.Image, origin: tuple[int, int, int, int], prompt: str) -> dict:
+    ox, oy, tw, th = origin
+    tile = img.crop((ox, oy, ox + tw, oy + th))
+    return await engine.chat_json(job, prompt, media=[_png_of(tile)], role="recognizer")
+
+
+async def read_blocks(
+    job: Job,
+    img: Image.Image,
+    *,
+    tiles: bool,
+    label: str,
+    progress: tuple[int, int] | None = None,
+) -> tuple[list[tuple[str, tuple | None]], str]:
+    """한 화면의 글자를 빠짐없이 모은다. 전체 → 빠뜨린 줄 → 큰 그림은 반쪽으로 나눈 추가 읽기."""
+    kept: list[tuple[str, tuple | None]] = []
+    lang = "und"
+    origins = ocr_views(img.size) if tiles else [(0, 0, img.size[0], img.size[1])]
+    who = engine.label(job)
+    current, total = progress if progress else (None, None)
+    for index, origin in enumerate(origins):
+        step = "글자 인식 중" if index == 0 else "화면을 나눠 글자를 읽는 중"
+        job.set_stage("ocr", f"{step} ({who}){label}", current, total)
+        data = await _scan(job, img, origin, OCR_PROMPT)
+        detected = str(data.get("lang") or "und")
+        if lang in ("", "und") and detected not in ("", "und"):
+            lang = detected
+        _absorb(img, kept, _blocks_from(data, origin))
+        if index == 0:
+            job.set_stage("ocr", f"빠뜨린 글자를 다시 읽는 중 ({who}){label}", current, total)
+            again = await _scan(job, img, origin, _missing_prompt([text for text, _ in kept]))
+            detected = str(again.get("lang") or "und")
+            if lang in ("", "und") and detected not in ("", "und"):
+                lang = detected
+            _absorb(img, kept, _blocks_from(again, origin))
+    kept.sort(key=lambda item: (item[1][1], item[1][0]) if item[1] else (10**9, 10**9))
+    return kept, lang
+
+
+async def _one_image(job: Job, path: Path, index: int, total: int) -> tuple[str, str, str]:
+    label = f" ({index}/{total})" if total > 1 else ""
+    job.set_stage("prepare", f"이미지 준비 중{label}", index, total)
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    blocks, detected_lang = await read_blocks(job, img, tiles=True, label=label, progress=(index, total))
+    detected = job.source_lang if job.source_lang != "auto" else detected_lang
 
     job.set_stage("translate", f"번역 중{label}", index, total)
     translated = await translate_texts(job, [text for text, _ in blocks], job.source_lang, job.target_lang)
 
     job.set_stage("render", f"번역 이미지 만드는 중{label}", index, total)
     font_path, _ = font_for(job.target_lang)
-    boxes = [TextBox(box, line) for (_, box), line in zip(blocks, translated)]
+    boxes = [TextBox(box, line) for (_, box), line in zip(blocks, translated) if box]
     rendered = await asyncio.to_thread(render_translated, img, boxes, font_path)
     stem = Path(path.name).stem or "image"
     prefix = f"{index:02d}_" if total > 1 else ""
@@ -142,9 +261,9 @@ def _line_similar(a: str, b: str) -> bool:
     if na == nb:
         return True
     short, long = (na, nb) if len(na) <= len(nb) else (nb, na)
-    if len(short) >= 4 and short in long and len(short) / len(long) >= 0.55:
+    if len(short) >= 4 and short in long and len(short) / len(long) >= 0.82:
         return True
-    return SequenceMatcher(None, na, nb).ratio() >= 0.72
+    return SequenceMatcher(None, na, nb).ratio() >= 0.9
 
 
 def same_scene_text(a: str, b: str) -> bool:
@@ -163,23 +282,18 @@ def _prefer_text(old: str, new: str) -> str:
 
 
 def clean_ocr_text(text: str) -> str:
+    """줄바꿈만 정리한다. 짧거나 언어가 다른 줄도 빼지 않는다."""
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     lines = []
     for line in text.splitlines():
         line = normalize_ocr_line(line)
-        if not line or _ocr_fragment(line):
+        if not line:
             continue
-        if lines and same_scene_text(lines[-1], line):
+        if lines and _norm_text(lines[-1]) == _norm_text(line):
             lines[-1] = _prefer_text(lines[-1], line)
         else:
             lines.append(line)
     return "\n".join(lines)
-
-
-def _ocr_fragment(line: str) -> bool:
-    """한 글자 가나처럼 문장이 되지 않는 조각은 번역하지 않는다."""
-    compact = re.sub(r"\s+", "", line)
-    return bool(re.fullmatch(r"[\u3040-\u30ff]", compact))
 
 
 def group_frame_texts(
@@ -223,18 +337,8 @@ def group_frame_texts(
     return [(start, end, text) for start, end, text in merged]
 
 
-def _png_bytes(path: Path) -> bytes:
-    img = Image.open(path).convert("RGB")
-    img.thumbnail((1536, 1536))
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
-    return buf.getvalue()
-
-
-def _block_text(data: dict) -> tuple[str, str]:
-    lines = [str(b.get("text", "")).strip() for b in data.get("blocks") or []]
-    text = "\n".join(line for line in lines if line)
-    return text, str(data.get("lang") or "und")
+def _frame_text(blocks: list[tuple[str, tuple | None]]) -> str:
+    return "\n".join(text for text, _ in blocks if text)
 
 
 # ------------------------------------------------------------------ 영상 / 음성
@@ -277,9 +381,9 @@ async def _onscreen_segments(job: Job, duration: float | None) -> tuple[list[tup
         samples: list[tuple[float, str]] = []
         langs: list[str] = []
         for i, (t, path) in enumerate(frames, 1):
-            job.set_stage("ocr", f"화면 글자 인식 중 ({engine.label(job)})", i, len(frames))
-            data = await engine.chat_json(job, OCR_PROMPT, media=[_png_bytes(path)], role="recognizer")
-            text, lang = _block_text(data)
+            frame = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+            blocks, lang = await read_blocks(job, frame, tiles=False, label="", progress=(i, len(frames)))
+            text = _frame_text(blocks)
             samples.append((t, text))
             if text:
                 langs.append(lang)
