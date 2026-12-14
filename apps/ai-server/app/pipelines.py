@@ -105,6 +105,20 @@ def map_box(box_2d, origin: tuple[int, int, int, int]) -> tuple[int, int, int, i
     return (px0, py0, px1, py1)
 
 
+def box_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """두 글자 상자가 같은 자리인지. 0이면 안 겹치고 1이면 완전히 같다."""
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+    if inter == 0:
+        return 0.0
+    area_a = max(1, (ax1 - ax0) * (ay1 - ay0))
+    area_b = max(1, (bx1 - bx0) * (by1 - by0))
+    return inter / (area_a + area_b - inter)
+
+
 def text_already_kept(text: str, kept: list[str]) -> bool:
     """같은 줄만 걸러 낸다. 글자만 조금 다른 다른 문장은 남긴다."""
     n = _norm_text(text)
@@ -153,17 +167,25 @@ def _blocks_from(data: dict, origin: tuple[int, int, int, int]) -> list[tuple[st
 
 
 def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: list[tuple[str, tuple | None]]):
-    """새 줄은 추가하고, 같은 줄인데 좌표가 새로 생기면 좌표만 채운다."""
+    """같은 글자나 같은 자리의 상자는 한 줄로 둔다. 다른 자리의 같은 문구는 각각 남긴다."""
     for text, box in incoming:
+        merged = False
         for i, (old, old_box) in enumerate(kept):
-            if not text_already_kept(text, [old]):
-                continue
-            if old_box is None and box is not None:
+            same_words = text_already_kept(text, [old])
+            same_place = box is not None and old_box is not None and box_iou(box, old_box) >= 0.5
+            if same_place:
+                if same_words and len(_norm_text(text)) > len(_norm_text(old)):
+                    kept[i] = (text, old_box)
+                merged = True
+                break
+            if same_words and box is None:
+                merged = True
+                break
+            if same_words and old_box is None and box is not None:
                 kept[i] = (_prefer_text(old, text), refine_box(img, box))
-            elif box is not None and len(_norm_text(text)) > len(_norm_text(old)):
-                kept[i] = (text, refine_box(img, box))
-            break
-        else:
+                merged = True
+                break
+        if not merged:
             kept.append((text, refine_box(img, box) if box else None))
 
 
@@ -179,9 +201,13 @@ async def read_blocks(
     *,
     tiles: bool,
     label: str,
+    reread: bool = True,
     progress: tuple[int, int] | None = None,
 ) -> tuple[list[tuple[str, tuple | None]], str]:
-    """한 화면의 글자를 빠짐없이 모은다. 전체 → 빠뜨린 줄 → 큰 그림은 반쪽으로 나눈 추가 읽기."""
+    """한 화면의 글자를 빠짐없이 모은다. 전체 → 빠뜨린 줄 → 큰 그림은 반쪽으로 나눈 추가 읽기.
+
+    reread 가 꺼져 있고 첫 읽기에서 글자가 없으면 다시 읽지 않는다. 영상 빈 화면용이다.
+    """
     kept: list[tuple[str, tuple | None]] = []
     lang = "und"
     origins = ocr_views(img.size) if tiles else [(0, 0, img.size[0], img.size[1])]
@@ -195,13 +221,16 @@ async def read_blocks(
         if lang in ("", "und") and detected not in ("", "und"):
             lang = detected
         _absorb(img, kept, _blocks_from(data, origin))
-        if index == 0:
+        if index == 0 and (reread or kept):
             job.set_stage("ocr", f"빠뜨린 글자를 다시 읽는 중 ({who}){label}", current, total)
             again = await _scan(job, img, origin, _missing_prompt([text for text, _ in kept]))
             detected = str(again.get("lang") or "und")
             if lang in ("", "und") and detected not in ("", "und"):
                 lang = detected
-            _absorb(img, kept, _blocks_from(again, origin))
+            extra = _blocks_from(again, origin)
+            if kept:
+                extra = [(text, box) for text, box in extra if box is not None]
+            _absorb(img, kept, extra)
     kept.sort(key=lambda item: (item[1][1], item[1][0]) if item[1] else (10**9, 10**9))
     return kept, lang
 
@@ -382,7 +411,7 @@ async def _onscreen_segments(job: Job, duration: float | None) -> tuple[list[tup
         langs: list[str] = []
         for i, (t, path) in enumerate(frames, 1):
             frame = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-            blocks, lang = await read_blocks(job, frame, tiles=False, label="", progress=(i, len(frames)))
+            blocks, lang = await read_blocks(job, frame, tiles=False, reread=False, label="", progress=(i, len(frames)))
             text = _frame_text(blocks)
             samples.append((t, text))
             if text:
