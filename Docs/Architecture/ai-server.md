@@ -20,7 +20,7 @@
 | `app/jobs.py` | `Job`(상태·단계·진행률·토큰 수·안내 문구·결과·파일) + `JobManager`(대기열, 작업자 1개). 상태는 `job.json` 에 저장 |
 | `app/engine.py` | **모든 인식·번역 호출의 입구**. 모드에 따라 클라우드/로컬 선택, API 끊김 시 로컬 전환 |
 | `app/cloud_client.py` | 온라인 클라우드 API (작업 보류 — 지금은 항상 '사용 불가' → 로컬 전환) |
-| `app/ollama_client.py` | Ollama `/api/chat` 스트리밍 호출. **timeout 없음**, `keep_alive:-1`, 연결 끊김 시 **무한 재시도** |
+| `app/ollama_client.py` | Ollama `/api/chat` 스트리밍 호출. **timeout 없음**, `keep_alive:-1`, 연결 끊김 시 **무한 재시도**. 화면의 **추론 1.5배**는 같은 모델에서 프롬프트 묶음(`num_batch`)만 512→768로 키운다 |
 | `app/pipelines.py` | 이미지·영상 처리 순서, 프롬프트 |
 | `app/translate.py` | 문장 목록 번역 (20개씩, 개수가 안 맞으면 한 줄씩 다시) |
 | `app/render.py` | 번역 이미지 그리기 + 글자 위치 보정(`refine_box`) |

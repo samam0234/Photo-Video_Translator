@@ -49,6 +49,15 @@ def parse_targets(kind: str, raw: str | None) -> list[str]:
     return picked
 
 
+def parse_infer_speed(raw: str | float | None) -> float:
+    """1.5만 빠른 추론이다. 그 외는 기본 속도."""
+    try:
+        value = float(raw) if raw is not None else 1.0
+    except (TypeError, ValueError):
+        return 1.0
+    return 1.5 if value == 1.5 else 1.0
+
+
 def targets_from_snapshot(data: dict) -> list[str]:
     raw = data.get("targets")
     if isinstance(raw, list):
@@ -66,6 +75,7 @@ class Job:
     target_lang: str
     mode: str = "local"  # local | online (online 은 API 가 끊기면 로컬로 자동 전환)
     targets: list[str] = field(default_factory=list)  # video: audio, onscreen. image 는 비움
+    infer_speed: float = 1.0  # 1 또는 1.5. 1.5는 같은 모델의 프롬프트 묶음만 키운다
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: str = "queued"  # queued | running | done | failed
     stage: str = "queued"
@@ -124,6 +134,7 @@ class Job:
             "targetLang": self.target_lang,
             "mode": self.mode,
             "targets": self.targets,
+            "inferSpeed": self.infer_speed,
             "status": self.status,
             "stage": self.stage,
             "stageLabel": self.stage_label,
@@ -180,6 +191,7 @@ class Job:
             lexicon_used=int(data.get("lexiconUsed") or 0),
         )
         job.targets = targets_from_snapshot(data)
+        job.infer_speed = parse_infer_speed(data.get("inferSpeed"))
         input_name = data.get("inputName")
         safe_name = (
             isinstance(input_name, str)
@@ -204,6 +216,7 @@ class Job:
             "targetLang": self.target_lang,
             "mode": self.mode,
             "targets": self.targets,
+            "inferSpeed": self.infer_speed,
             "fallback": self.fallback,
             "status": self.status,
             "stage": self.stage,

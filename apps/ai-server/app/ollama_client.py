@@ -18,6 +18,19 @@ from .config import settings
 
 log = logging.getLogger("ai-server.ollama")
 
+# 기본 프롬프트 묶음. 1.5배 모드는 이 크기의 1.5배(768)로 이미지·음성 입력을 처리한다.
+# 모델 가중치나 양자화는 바꾸지 않는다.
+NORMAL_BATCH = 512
+FAST_SPEED = 1.5
+
+
+def inference_options(speed: float) -> dict:
+    """같은 모델의 추론 옵션. 1.5배면 프롬프트 묶음만 768로 키운다."""
+    options: dict = {"temperature": 0}
+    if speed == FAST_SPEED:
+        options["num_batch"] = int(NORMAL_BATCH * FAST_SPEED)
+    return options
+
 
 class OllamaError(RuntimeError):
     """다시 시도해도 해결되지 않는 오류 (모델 없음, 잘못된 요청, 응답 해석 불가 등) → 작업 실패."""
@@ -53,6 +66,7 @@ class OllamaClient:
         system: str | None = None,
         on_token: Callable[[], None] | None = None,
         on_notice: Callable[[str | None], None] | None = None,
+        speed: float = 1.0,
     ) -> dict:
         """프롬프트(+이미지/음성)를 보내고 JSON 응답을 받는다. 시간 제한 없음, 연결 끊김 시 무한 재시도."""
         message: dict = {"role": "user", "content": prompt}
@@ -68,7 +82,7 @@ class OllamaClient:
             "think": False,
             "format": "json",
             "keep_alive": -1,  # 모델을 메모리에 계속 유지
-            "options": {"temperature": 0},
+            "options": inference_options(speed),
         }
         attempt = 0
         while True:
