@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .bundle import build_archive
 from .config import settings
-from .jobs import Job, jobs, parse_targets
+from .jobs import Job, jobs, parse_infer_speed, parse_targets
 from .cloud_client import cloud
 from .ollama_client import ollama
 from .pipelines import image_pipeline, video_pipeline
@@ -95,6 +95,7 @@ async def create_job(
     sourceLang: str = Form("auto"),
     targetLang: str = Form("ko"),
     targets: str = Form("audio"),
+    inferSpeed: str = Form("1"),
     mode: str = Header("local", alias="x-app-mode"),
 ):
     if kind not in ACCEPT:
@@ -120,6 +121,7 @@ async def create_job(
         target_lang=targetLang,
         mode=mode,
         targets=picked,
+        infer_speed=parse_infer_speed(inferSpeed),
     )
     job.dir.mkdir(parents=True, exist_ok=True)
     suffix = ".zip" if zip_upload else (re.sub(r"[^A-Za-z0-9.]", "", Path(job.file_name).suffix)[:10] or ".bin")

@@ -10,6 +10,7 @@ import type { Job, JobFile, Language, LocalDrive, MediaKind, Segment, VideoTarge
 
 const POLL_MS = 1500;
 const JOB_KEY = "pvt.jobId";
+const SPEED_KEY = "pvt.inferFast";
 
 const isZipFile = (file: File) =>
   file.type === "application/zip" || file.type === "application/x-zip-compressed" || file.name.toLowerCase().endsWith(".zip");
@@ -61,6 +62,7 @@ export function Translator() {
   const [saving, setSaving] = useState(false);
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [fastInfer, setFastInfer] = useState(false);
   const [viewingId, setViewingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,6 +71,7 @@ export function Translator() {
     api.languages().then((r) => r.ok && setLanguages(r.data));
     const saved = localStorage.getItem(JOB_KEY);
     if (saved) void restore(saved);
+    setFastInfer(localStorage.getItem(SPEED_KEY) === "1.5");
     setRecent(listRecent());
     setFolder(storedFolderLabel());
     folderName().then((name) => name && setFolder(name)).catch(() => undefined);
@@ -170,7 +173,7 @@ export function Translator() {
     setError(null);
     setJob(null);
     const targets: VideoTarget[] = mediaMode === "video" ? [...(wantAudio ? ["audio" as const] : []), ...(wantOnscreen ? ["onscreen" as const] : [])] : [];
-    const r = await api.createJob(mediaMode, file, sourceLang, targetLang, mode, targets);
+    const r = await api.createJob(mediaMode, file, sourceLang, targetLang, mode, targets, fastInfer ? 1.5 : 1);
     setSubmitting(false);
     if (!r.ok) {
       setError(`[${r.error.code}] ${r.error.message}`);
@@ -415,6 +418,25 @@ export function Translator() {
           {mode === "online" && " — 온라인 모드(클라우드 API)는 작업 보류 중입니다."}
         </p>
         {mode === "local" && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              aria-pressed={fastInfer}
+              onClick={() => {
+                const next = !fastInfer;
+                setFastInfer(next);
+                localStorage.setItem(SPEED_KEY, next ? "1.5" : "1");
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium hover:border-accent ${fastInfer ? "border-accent text-accent" : "border-line"}`}
+            >
+              {fastInfer ? "추론 1.5배 켜짐" : "추론 1.5배"}
+            </button>
+            <p className="text-xs text-muted">
+              같은 gemma4:e4b 로, 이미지·음성 입력을 한 번에 1.5배(768개)씩 처리합니다. 더 작은 모델로 바꾸지 않습니다.
+            </p>
+          </div>
+        )}
+        {mode === "local" && (
           <div className="space-y-2 rounded-xl border border-line p-3 text-sm">
             <p className="text-xs text-muted">
               최근 목록은 이 브라우저에 남습니다. 컴퓨터에 남기려면 폴더를 지정한 뒤 기록을 저장하세요. 저장 파일은 ZIP보다 작은 LZMA이고, 기록 보기는 원본 사진을 그대로 엽니다.
@@ -537,6 +559,7 @@ function JobProgress({ job, reconnecting }: { job: Job; reconnecting: boolean })
       <p className="text-xs text-muted">
         {job.status === "queued" && job.queuePosition ? `대기 순번 ${job.queuePosition} · ` : ""}
         생성 토큰 {job.tokens.toLocaleString()}
+        {job.inferSpeed === 1.5 ? " · 추론 1.5배" : ""}
         {active && " · 로컬 모델은 작업이 끝날 때까지 시간 제한 없이 실행됩니다"}
       </p>
       {reconnecting && <p className="text-xs text-warn">AI 서버 응답이 없어 다시 연결하는 중… (작업은 계속 진행됩니다)</p>}

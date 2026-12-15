@@ -96,6 +96,7 @@ export interface Job {
   tokens: number; // 모델이 생성한 토큰 수 (멈추지 않고 일하는 중인지 확인용)
   notice: string | null; // 진행 중 안내 (예: Ollama 재연결 대기 — 작업은 실패하지 않고 계속 재시도)
   mode: AppMode; // 요청한 모드
+  inferSpeed: 1 | 1.5; // 1.5면 같은 모델로 프롬프트를 1.5배 큰 묶음으로 처리
   fallback: JobFallback | null; // 온라인 API 가 끊겨 로컬 LLM 으로 전환된 기록 (전환 후 끝까지 로컬로 처리)
   queuePosition: number | null; // 대기 순번 (대기 중일 때만)
   createdAt: string;
