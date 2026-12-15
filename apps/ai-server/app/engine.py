@@ -36,7 +36,14 @@ async def chat_json(job: Job, prompt: str, *, media: list[bytes] | None = None, 
             job.switch_to_local(str(exc))
             job.stage_label = job.stage_label.replace("온라인 API", label(job))  # 진행 표시도 로컬로 바꿈
 
-    data = await ollama.chat_json(prompt, media=media, system=system, on_token=job.add_token, on_notice=job.set_notice)
+    data = await ollama.chat_json(
+        prompt,
+        media=media,
+        system=system,
+        on_token=job.add_token,
+        on_notice=job.set_notice,
+        speed=job.infer_speed,
+    )
     job.engines[role] = LOCAL_TAG
     return data
 

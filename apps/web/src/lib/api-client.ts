@@ -41,11 +41,13 @@ export const api = {
     targetLang: string,
     mode: AppMode,
     targets: VideoTarget[] = [],
+    inferSpeed: 1 | 1.5 = 1,
   ) => {
     const form = new FormData();
     form.set("file", file);
     form.set("sourceLang", sourceLang);
     form.set("targetLang", targetLang);
+    form.set("inferSpeed", String(inferSpeed));
     if (kind === "video") form.set("targets", targets.join(","));
     return request<Job>(`/api/translate/${kind}`, {
       method: "POST",
