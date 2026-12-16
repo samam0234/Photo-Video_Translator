@@ -16,17 +16,24 @@ from .langs import font_for, lang_name
 from . import engine
 from .render import TextBox, refine_box, render_translated
 from .translate import normalize_ocr_line, translate_texts
+from .writing_flow import flow_hint, order_blocks
 
 OCR_PROMPT = (
     "You are an OCR engine. Read every visible text string in the image.\n"
     "Do not skip small print, corner text, captions, labels, numbers, watermarks, or a second line.\n"
     "Do not summarize, do not translate, and do not leave a line out because it looks unimportant.\n"
-    "For each line give the exact text as written and its bounding box.\n"
-    'Return JSON only: {"lang": "<ISO 639-1 code of the main text>", '
+    "Decide the writing flow.\n"
+    "- horizontal: each line goes left to right, then the next line is below. "
+    "This is Western order and modern Korean or Japanese horizontal text.\n"
+    "- vertical: East Asian vertical writing (Korean 세로쓰기, Japanese 縦書き tategaki). "
+    "Read a column from top to bottom. The next column is to the LEFT. "
+    "The first column is the top-right one, not the top-left.\n"
+    "One block is one horizontal line, or one vertical column with its characters already in top-to-bottom order.\n"
+    "For each block give the exact text as written and its bounding box.\n"
+    'Return JSON only: {"lang": "<ISO 639-1 code of the main text>", "flow": "horizontal" or "vertical", '
     '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
-    "box_2d is normalized to 0-1000 with y first. One block per text line "
-    "(words on the same line are one block; a different line is a different block).\n"
-    'If there is no text return {"lang": "und", "blocks": []}.'
+    "box_2d is normalized to 0-1000 with y first.\n"
+    'If there is no text return {"lang": "und", "flow": "horizontal", "blocks": []}.'
 )
 
 
@@ -142,9 +149,12 @@ def _missing_prompt(found: list[str]) -> str:
         f"{listed}\n"
         "Look again. Return only visible text that is not in the list above.\n"
         "Do not repeat a listed line and do not translate. "
-        'If nothing is missing return {"lang": "und", "blocks": []}.\n'
-        'JSON only: {"lang": "<ISO 639-1>", "blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
-        "box_2d is 0-1000 with y first. One block per missing line."
+        "Keep the same flow: horizontal is left-to-right then downward; "
+        "vertical (Korean 세로쓰기, Japanese tategaki) is top-to-bottom, next column to the left.\n"
+        'If nothing is missing return {"lang": "und", "flow": "horizontal", "blocks": []}.\n'
+        'JSON only: {"lang": "<ISO 639-1>", "flow": "horizontal" or "vertical", '
+        '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
+        "box_2d is 0-1000 with y first. One block per missing line or vertical column."
     )
 
 
@@ -166,6 +176,15 @@ def _blocks_from(data: dict, origin: tuple[int, int, int, int]) -> list[tuple[st
     return parsed
 
 
+def _place_box(img: Image.Image, box: tuple[int, int, int, int] | None):
+    """세로로 긴 칸은 가로줄 보정에 넣지 않는다. 그 보정은 가로 띠만 찾는다."""
+    if box is None:
+        return None
+    if box[3] - box[1] > (box[2] - box[0]) * 1.4:
+        return box
+    return refine_box(img, box)
+
+
 def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: list[tuple[str, tuple | None]]):
     """같은 글자나 같은 자리의 상자는 한 줄로 둔다. 다른 자리의 같은 문구는 각각 남긴다."""
     for text, box in incoming:
@@ -182,11 +201,11 @@ def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: li
                 merged = True
                 break
             if same_words and old_box is None and box is not None:
-                kept[i] = (_prefer_text(old, text), refine_box(img, box))
+                kept[i] = (_prefer_text(old, text), _place_box(img, box))
                 merged = True
                 break
         if not merged:
-            kept.append((text, refine_box(img, box) if box else None))
+            kept.append((text, _place_box(img, box)))
 
 
 async def _scan(job: Job, img: Image.Image, origin: tuple[int, int, int, int], prompt: str) -> dict:
@@ -209,6 +228,7 @@ async def read_blocks(
     reread 가 꺼져 있고 첫 읽기에서 글자가 없으면 다시 읽지 않는다. 영상 빈 화면용이다.
     """
     kept: list[tuple[str, tuple | None]] = []
+    hints: list[str] = []
     lang = "und"
     origins = ocr_views(img.size) if tiles else [(0, 0, img.size[0], img.size[1])]
     who = engine.label(job)
@@ -220,6 +240,9 @@ async def read_blocks(
         detected = str(data.get("lang") or "und")
         if lang in ("", "und") and detected not in ("", "und"):
             lang = detected
+        hint = flow_hint(data)
+        if hint:
+            hints.append(hint)
         _absorb(img, kept, _blocks_from(data, origin))
         if index == 0 and (reread or kept):
             job.set_stage("ocr", f"빠뜨린 글자를 다시 읽는 중 ({who}){label}", current, total)
@@ -230,9 +253,19 @@ async def read_blocks(
             extra = _blocks_from(again, origin)
             if kept:
                 extra = [(text, box) for text, box in extra if box is not None]
+            again_hint = flow_hint(again)
+            if again_hint:
+                hints.append(again_hint)
             _absorb(img, kept, extra)
-    kept.sort(key=lambda item: (item[1][1], item[1][0]) if item[1] else (10**9, 10**9))
-    return kept, lang
+    hint = None
+    if hints.count("vertical") > hints.count("horizontal"):
+        hint = "vertical"
+    elif hints.count("horizontal") > hints.count("vertical"):
+        hint = "horizontal"
+    ordered, flow = order_blocks(kept, hint)
+    if flow == "vertical":
+        job.set_stage("ocr", f"세로쓰기 순서로 정렬 중 ({who}){label}", current, total)
+    return ordered, lang
 
 
 async def _one_image(job: Job, path: Path, index: int, total: int) -> tuple[str, str, str]:
