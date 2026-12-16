@@ -138,6 +138,44 @@ def _fit(draw, text: str, font_path: Path, w: int, h: int):
     return best
 
 
+def _vertical_column(box: tuple[int, int, int, int]) -> bool:
+    x0, y0, x1, y1 = box
+    return (y1 - y0) > (x1 - x0) * 1.25
+
+
+def _glyphs(text: str) -> list[str]:
+    return [ch for ch in text if not ch.isspace()]
+
+
+def _draw_column(draw, text: str, font_path: Path, box: tuple[int, int, int, int], fg: tuple[int, int, int]):
+    """세로 칸 안에 글자를 위에서 아래로 한 자씩 쓴다."""
+    glyphs = _glyphs(text)
+    if not glyphs:
+        return
+    x0, y0, x1, y1 = box
+    inner_w, inner_h = int((x1 - x0) * 0.9), int((y1 - y0) * 0.92)
+    n = len(glyphs)
+    lo, hi, best = 8, max(9, inner_h), None
+    while lo <= hi:
+        size = (lo + hi) // 2
+        font = ImageFont.truetype(str(font_path), size)
+        line_h = size * 1.15
+        widest = max(draw.textlength(glyph, font=font) for glyph in glyphs)
+        if n * line_h <= inner_h and widest <= inner_w:
+            best, lo = (font, line_h), size + 1
+        else:
+            hi = size - 1
+    if best is None:
+        font = ImageFont.truetype(str(font_path), 8)
+        line_h = 8 * 1.15
+    else:
+        font, line_h = best
+    top = y0 + ((y1 - y0) - n * line_h) / 2
+    for i, glyph in enumerate(glyphs):
+        width = draw.textlength(glyph, font=font)
+        draw.text((x0 + ((x1 - x0) - width) / 2, top + i * line_h), glyph, font=font, fill=fg)
+
+
 def render_translated(image: Image.Image, boxes: list[TextBox], font_path: Path) -> Image.Image:
     out = image.convert("RGB").copy()
     draw = ImageDraw.Draw(out)
@@ -152,6 +190,9 @@ def render_translated(image: Image.Image, boxes: list[TextBox], font_path: Path)
         bg = _border_color(region)
         fg = _text_color(region, bg)
         draw.rectangle((x0, y0, x1, y1), fill=bg)
+        if _vertical_column((x0, y0, x1, y1)):
+            _draw_column(draw, tb.text, font_path, (x0, y0, x1, y1), fg)
+            continue
         inner_w, inner_h = int((x1 - x0) * 0.94), int((y1 - y0) * 0.9)
         font, lines, line_h = _fit(draw, tb.text, font_path, inner_w, inner_h)
         top = y0 + ((y1 - y0) - len(lines) * line_h) / 2
