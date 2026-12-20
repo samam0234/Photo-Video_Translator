@@ -262,7 +262,9 @@ async def read_blocks(
         hint = "vertical"
     elif hints.count("horizontal") > hints.count("vertical"):
         hint = "horizontal"
+    kept = dedupe_blocks(kept)
     ordered, flow = order_blocks(kept, hint)
+    ordered = dedupe_blocks(ordered)
     if flow == "vertical":
         job.set_stage("ocr", f"세로쓰기 순서로 정렬 중 ({who}){label}", current, total)
     return ordered, lang
@@ -343,6 +345,49 @@ def _prefer_text(old: str, new: str) -> str:
     return new if len(_norm_text(new)) > len(_norm_text(old)) else old
 
 
+def _same_reading(a: str, b: str) -> bool:
+    """같은 줄을 다시 읽은 것인지. 철자가 조금 달라도, 짧은 조각이 긴 줄에 들어 있어도 같다."""
+    na, nb = _norm_text(a), _norm_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    short, long = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if len(short) >= 4 and short in long:
+        return True
+    return min(len(na), len(nb)) >= 6 and SequenceMatcher(None, na, nb).ratio() >= 0.82
+
+
+def _boxes_same_spot(a: tuple | None, b: tuple | None) -> bool:
+    """상자가 없거나, 겹치거나, 한 줄 높이 안으로 어긋난 상자는 같은 자리로 본다."""
+    if a is None or b is None:
+        return True
+    if box_iou(a, b) > 0:
+        return True
+    acx, acy = (a[0] + a[2]) / 2, (a[1] + a[3]) / 2
+    bcx, bcy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    span_x = max(a[2] - a[0], b[2] - b[0], 1)
+    span_y = max(a[3] - a[1], b[3] - b[1], 1)
+    return abs(acx - bcx) <= span_x and abs(acy - bcy) <= span_y
+
+
+def dedupe_blocks(blocks: list[tuple[str, tuple | None]]) -> list[tuple[str, tuple | None]]:
+    """한 화면에서 같은 줄을 두 번 이상 읽은 결과를 한 줄로 줄인다. 멀리 떨어진 같은 문구는 남긴다."""
+    kept: list[tuple[str, tuple | None]] = []
+    for text, box in blocks:
+        match = None
+        for i, (old, old_box) in enumerate(kept):
+            if _same_reading(text, old) and _boxes_same_spot(box, old_box):
+                match = i
+                break
+        if match is None:
+            kept.append((text, box))
+            continue
+        old, old_box = kept[match]
+        kept[match] = (_prefer_text(old, text), old_box or box)
+    return kept
+
+
 def clean_ocr_text(text: str) -> str:
     """줄바꿈만 정리한다. 짧거나 언어가 다른 줄도 빼지 않는다."""
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
@@ -351,10 +396,11 @@ def clean_ocr_text(text: str) -> str:
         line = normalize_ocr_line(line)
         if not line:
             continue
-        if lines and _norm_text(lines[-1]) == _norm_text(line):
-            lines[-1] = _prefer_text(lines[-1], line)
-        else:
+        same = next((i for i, old in enumerate(lines) if _same_reading(line, old)), None)
+        if same is None:
             lines.append(line)
+        else:
+            lines[same] = _prefer_text(lines[same], line)
     return "\n".join(lines)
 
 
@@ -400,7 +446,7 @@ def group_frame_texts(
 
 
 def _frame_text(blocks: list[tuple[str, tuple | None]]) -> str:
-    return "\n".join(text for text, _ in blocks if text)
+    return clean_ocr_text("\n".join(text for text, _ in blocks if text))
 
 
 # ------------------------------------------------------------------ 영상 / 음성
