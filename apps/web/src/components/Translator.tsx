@@ -67,22 +67,6 @@ export function Translator() {
   const inputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    api.languages().then((r) => r.ok && setLanguages(r.data));
-    const saved = localStorage.getItem(JOB_KEY);
-    if (saved) void restore(saved);
-    setFastInfer(localStorage.getItem(SPEED_KEY) === "1.5");
-    setRecent(listRecent());
-    setFolder(storedFolderLabel());
-    folderName().then((name) => name && setFolder(name)).catch(() => undefined);
-    api.localDrives().then((r) => r.ok && setDrives(r.data)).catch(() => undefined);
-    return () => {
-      if (pollRef.current) clearTimeout(pollRef.current);
-    };
-    // 마운트 때 한 번만 이전 작업을 이어 본다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
   useEffect(() => () => localPack?.files.forEach((item) => URL.revokeObjectURL(item.url)), [localPack]);
 
@@ -162,6 +146,24 @@ export function Translator() {
       poll(id);
     }, POLL_MS);
   };
+
+  useEffect(() => {
+    api.languages().then((r) => r.ok && setLanguages(r.data));
+    const saved = localStorage.getItem(JOB_KEY);
+    queueMicrotask(() => {
+      if (saved) void restore(saved);
+      setFastInfer(localStorage.getItem(SPEED_KEY) === "1.5");
+      setRecent(listRecent());
+      setFolder(storedFolderLabel());
+    });
+    folderName().then((name) => name && setFolder(name)).catch(() => undefined);
+    api.localDrives().then((r) => r.ok && setDrives(r.data)).catch(() => undefined);
+    return () => {
+      if (pollRef.current) clearTimeout(pollRef.current);
+    };
+    // 마운트 때 한 번만 이전 작업을 이어 본다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const start = async () => {
     if (!file || running) return;

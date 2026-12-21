@@ -377,7 +377,8 @@ def dedupe_blocks(blocks: list[tuple[str, tuple | None]]) -> list[tuple[str, tup
     for text, box in blocks:
         match = None
         for i, (old, old_box) in enumerate(kept):
-            if _same_reading(text, old) and _boxes_same_spot(box, old_box):
+            identical_sentence = _norm_text(text) == _norm_text(old) and len(_norm_text(text)) >= 8
+            if _same_reading(text, old) and (_boxes_same_spot(box, old_box) or identical_sentence):
                 match = i
                 break
         if match is None:

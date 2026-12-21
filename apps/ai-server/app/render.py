@@ -176,20 +176,95 @@ def _draw_column(draw, text: str, font_path: Path, box: tuple[int, int, int, int
         draw.text((x0 + ((x1 - x0) - width) / 2, top + i * line_h), glyph, font=font, fill=fg)
 
 
+def _dist(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    return sum((a[i] - b[i]) ** 2 for i in range(3))
+
+
+def _glyph_mask(region: Image.Image) -> Image.Image:
+    """흐린 배경과 다른 획을 글자로 본다. 사진 무늬는 흐림 속에 남아 마스크에서 빠진다."""
+    w, h = region.size
+    radius = max(2, min(w, h) // 14)
+    blurred = region.filter(ImageFilter.GaussianBlur(radius=radius))
+    src, soft = region.load(), blurred.load()
+    mask = Image.new("L", (w, h), 0)
+    mp = mask.load()
+    for y in range(h):
+        for x in range(w):
+            if _dist(src[x, y], soft[x, y]) > 26**2:
+                mp[x, y] = 255
+    return mask.filter(ImageFilter.MaxFilter(7))
+
+
+def _inpaint(region: Image.Image, mask: Image.Image) -> Image.Image:
+    """글자 획을 상하좌우에서 가장 가까운 배경 픽셀의 평균으로 메운다."""
+    src, m = region.load(), mask.load()
+    out = region.copy()
+    dest = out.load()
+    w, h = region.size
+    limit = min(max(w, h), 64)
+    for y in range(h):
+        for x in range(w):
+            if m[x, y] < 128:
+                continue
+            samples = []
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                xx, yy = x, y
+                for _ in range(limit):
+                    xx += dx
+                    yy += dy
+                    if not (0 <= xx < w and 0 <= yy < h):
+                        break
+                    if m[xx, yy] < 128:
+                        samples.append(src[xx, yy])
+                        break
+            if samples:
+                dest[x, y] = tuple(sum(sample[i] for sample in samples) // len(samples) for i in range(3))
+    return out
+
+
+def _cover_box(image: Image.Image, box: tuple[int, int, int, int]) -> tuple[int, int, int]:
+    """글자 획만 주변 배경으로 메운다. 마스크가 상자를 거의 덮으면 테두리 색으로 채운다.
+
+    반환값은 덮은 자리의 대표 배경색이다. 번역 글자색을 고를 때 쓴다.
+    """
+    x0, y0, x1, y1 = box
+    region = image.crop((x0, y0, x1, y1))
+    mask = _glyph_mask(region)
+    covered = sum(1 for value in mask.get_flattened_data() if value >= 128)
+    area = max(1, region.size[0] * region.size[1])
+    if covered < area * 0.02 or covered > area * 0.82:
+        bg = _border_color(region)
+        ImageDraw.Draw(image).rectangle((x0, y0, x1, y1), fill=bg)
+        return bg
+    filled = _inpaint(region, mask)
+    image.paste(filled, (x0, y0))
+    small = filled.resize((12, 12))
+    pixels = list(small.get_flattened_data())
+    return tuple(int(median(pixel[i] for pixel in pixels)) for i in range(3))
+
+
+def _readable_color(bg: tuple[int, int, int], preferred: tuple[int, int, int]) -> tuple[int, int, int]:
+    if _dist(bg, preferred) >= 80**2:
+        return preferred
+    lum = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
+    return (0, 0, 0) if lum > 140 else (255, 255, 255)
+
+
 def render_translated(image: Image.Image, boxes: list[TextBox], font_path: Path) -> Image.Image:
     out = image.convert("RGB").copy()
     draw = ImageDraw.Draw(out)
     W, H = out.size
     for tb in boxes:
         x0, y0, x1, y1 = tb.box
-        pad = max(2, int(min(x1 - x0, y1 - y0) * 0.08))
+        pad = max(3, int(min(x1 - x0, y1 - y0) * 0.16))
         x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
         if x1 - x0 < 4 or y1 - y0 < 4 or not tb.text.strip():
             continue
         region = out.crop((x0, y0, x1, y1))
-        bg = _border_color(region)
-        fg = _text_color(region, bg)
-        draw.rectangle((x0, y0, x1, y1), fill=bg)
+        preferred = _text_color(region, _border_color(region))
+        bg = _cover_box(out, (x0, y0, x1, y1))
+        fg = _readable_color(bg, preferred)
+        draw = ImageDraw.Draw(out)
         if _vertical_column((x0, y0, x1, y1)):
             _draw_column(draw, tb.text, font_path, (x0, y0, x1, y1), fg)
             continue
