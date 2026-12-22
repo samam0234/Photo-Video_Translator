@@ -91,6 +91,38 @@ def detect_flow(blocks: list[tuple[str, tuple | None]], hint: str | None = None)
     return "vertical" if hint == "vertical" else "horizontal"
 
 
+def _overlap_ratio(a0: int, a1: int, b0: int, b1: int) -> float:
+    overlap = max(0, min(a1, b1) - max(a0, b0))
+    return overlap / max(1, min(a1 - a0, b1 - b0))
+
+
+def _cluster_axis(
+    items: list[tuple[str, tuple]],
+    start,
+    end,
+    center,
+    tol: float,
+) -> list[list[tuple[str, tuple]]]:
+    """같은 칸·줄은 중심이 가깝고, 좁은 쪽 기준으로 자리도 겹칠 때만 묶는다."""
+    ordered = sorted(items, key=center)
+    groups: list[list[tuple[str, tuple]]] = []
+    centers: list[float] = []
+    for item in ordered:
+        value = center(item)
+        placed = False
+        if groups and abs(value - centers[-1]) <= tol:
+            prev = groups[-1][-1][1]
+            box = item[1]
+            if _overlap_ratio(start(prev), end(prev), start(box), end(box)) >= 0.35:
+                groups[-1].append(item)
+                centers[-1] = sum(center(piece) for piece in groups[-1]) / len(groups[-1])
+                placed = True
+        if not placed:
+            groups.append([item])
+            centers.append(value)
+    return groups
+
+
 def _cluster(items: list[tuple[str, tuple]], center, tol: float) -> list[list[tuple[str, tuple]]]:
     ordered = sorted(items, key=center)
     groups: list[list[tuple[str, tuple]]] = []
@@ -154,7 +186,13 @@ def _collapse(groups: list[list[tuple[str, tuple]]]) -> list[tuple[str, tuple]]:
 
 def _order_vertical(boxed: list[tuple[str, tuple]]) -> list[tuple[str, tuple]]:
     med_w = median(_size(box)[0] for _, box in boxed)
-    columns = _cluster(boxed, lambda item: _cx(item[1]), med_w * 0.55)
+    columns = _cluster_axis(
+        boxed,
+        lambda box: box[0],
+        lambda box: box[2],
+        lambda item: _cx(item[1]),
+        med_w * 0.45,
+    )
     columns.sort(key=lambda col: -median(_cx(box) for _, box in col))
     ordered: list[list[tuple[str, tuple]]] = []
     for column in columns:
@@ -165,7 +203,13 @@ def _order_vertical(boxed: list[tuple[str, tuple]]) -> list[tuple[str, tuple]]:
 
 def _order_horizontal(boxed: list[tuple[str, tuple]]) -> list[tuple[str, tuple]]:
     med_h = median(_size(box)[1] for _, box in boxed)
-    rows = _cluster(boxed, lambda item: _cy(item[1]), med_h * 0.55)
+    rows = _cluster_axis(
+        boxed,
+        lambda box: box[1],
+        lambda box: box[3],
+        lambda item: _cy(item[1]),
+        med_h * 0.45,
+    )
     rows.sort(key=lambda row: median(_cy(box) for _, box in row))
     ordered: list[list[tuple[str, tuple]]] = []
     for row in rows:

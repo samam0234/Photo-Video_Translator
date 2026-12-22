@@ -14,7 +14,7 @@ from .config import settings
 from .jobs import Job
 from .langs import font_for, lang_name
 from . import engine
-from .render import TextBox, refine_box, render_translated
+from .render import TextBox, caption_bands, fit_text_box, render_translated
 from .translate import normalize_ocr_line, translate_texts
 from .writing_flow import flow_hint, order_blocks
 
@@ -29,6 +29,10 @@ OCR_PROMPT = (
     "Read a column from top to bottom. The next column is to the LEFT. "
     "The first column is the top-right one, not the top-left.\n"
     "One block is one horizontal line, or one vertical column with its characters already in top-to-bottom order.\n"
+    "Never join two neighboring columns or two neighboring lines into one block.\n"
+    "The box must cover the whole line or the whole column, including letters at the left or right edge of the image.\n"
+    "Copy every character exactly as printed. Write a kana once if it appears once. Do not add a repeated kana.\n"
+    "Keep dakuten, handakuten, and small kana as written. Do not replace a character with a similar-looking one.\n"
     "For each block give the exact text as written and its bounding box.\n"
     'Return JSON only: {"lang": "<ISO 639-1 code of the main text>", "flow": "horizontal" or "vertical", '
     '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
@@ -151,6 +155,8 @@ def _missing_prompt(found: list[str]) -> str:
         "Do not repeat a listed line and do not translate. "
         "Keep the same flow: horizontal is left-to-right then downward; "
         "vertical (Korean 세로쓰기, Japanese tategaki) is top-to-bottom, next column to the left.\n"
+        "One block is one line or one column. Do not mix two columns. "
+        "Copy characters exactly and do not repeat a kana that is written once.\n"
         'If nothing is missing return {"lang": "und", "flow": "horizontal", "blocks": []}.\n'
         'JSON only: {"lang": "<ISO 639-1>", "flow": "horizontal" or "vertical", '
         '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
@@ -177,12 +183,10 @@ def _blocks_from(data: dict, origin: tuple[int, int, int, int]) -> list[tuple[st
 
 
 def _place_box(img: Image.Image, box: tuple[int, int, int, int] | None):
-    """세로로 긴 칸은 가로줄 보정에 넣지 않는다. 그 보정은 가로 띠만 찾는다."""
+    """말풍선 바탕이 있으면 글자 칸 전체로 상자를 맞춘다. 없으면 가로줄 보정을 쓴다."""
     if box is None:
         return None
-    if box[3] - box[1] > (box[2] - box[0]) * 1.4:
-        return box
-    return refine_box(img, box)
+    return fit_text_box(img, box)
 
 
 def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: list[tuple[str, tuple | None]]):
@@ -193,8 +197,8 @@ def _absorb(img: Image.Image, kept: list[tuple[str, tuple | None]], incoming: li
             same_words = text_already_kept(text, [old])
             same_place = box is not None and old_box is not None and box_iou(box, old_box) >= 0.5
             if same_place:
-                if same_words and len(_norm_text(text)) > len(_norm_text(old)):
-                    kept[i] = (text, old_box)
+                if same_words:
+                    kept[i] = (_prefer_text(old, text), old_box)
                 merged = True
                 break
             if same_words and box is None:
@@ -212,6 +216,112 @@ async def _scan(job: Job, img: Image.Image, origin: tuple[int, int, int, int], p
     ox, oy, tw, th = origin
     tile = img.crop((ox, oy, ox + tw, oy + th))
     return await engine.chat_json(job, prompt, media=[_png_of(tile)], role="recognizer")
+
+
+COLUMN_PROMPT = (
+    "Read only the text in this crop.\n"
+    "If the letters form a vertical column, read them from top to bottom as one string.\n"
+    "If they form a horizontal line, read left to right.\n"
+    "Copy every character exactly as printed. Write a kana once if it appears once. "
+    "Do not add a repeated kana. Do not insert spaces between Japanese or Korean characters. "
+    "Do not translate. Do not mix in letters from outside this crop.\n"
+    'Return JSON only: {"text": "..."}. If there is no text return {"text": ""}.'
+)
+
+
+def _odd_ocr(text: str) -> bool:
+    """일본어·한국어 글줄에 다른 문자 체계가 섞이면 다시 읽는다."""
+    for ch in text:
+        if ch.isspace() or ch in "…・ーｰ、。！？!?.,:：;~～":
+            continue
+        code = ord(ch)
+        kana = 0x3040 <= code <= 0x30FF
+        cjk = 0x4E00 <= code <= 0x9FFF
+        hangul = 0xAC00 <= code <= 0xD7A3
+        digit = ch.isdigit()
+        if not (kana or cjk or hangul or digit):
+            return True
+    return False
+
+
+async def _read_crop(job: Job, img: Image.Image, box: tuple[int, int, int, int]) -> str:
+    W, H = img.size
+    x0, y0, x1, y1 = box
+    crop = img.crop((max(0, x0 - 8), max(0, y0 - 8), min(W, x1 + 8), min(H, y1 + 8)))
+    short = min(crop.size)
+    if short < 96:
+        scale = max(2, (96 + short - 1) // short)
+        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+    data = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop)], role="recognizer")
+    text = normalize_ocr_line(str(data.get("text") or ""))
+    if text and all(ord(ch) > 127 or ch.isspace() for ch in text):
+        text = text.replace(" ", "")
+    if _odd_ocr(text):
+        again = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop)], role="recognizer")
+        retry = normalize_ocr_line(str(again.get("text") or ""))
+        if retry and all(ord(ch) > 127 or ch.isspace() for ch in retry):
+            retry = retry.replace(" ", "")
+        if retry and not _odd_ocr(retry):
+            text = retry
+    return text
+
+
+async def _reread_caption_bands(
+    job: Job,
+    img: Image.Image,
+    blocks: list[tuple[str, tuple | None]],
+) -> list[tuple[str, tuple | None]]:
+    """말풍선·화면 끝 자막은 칸마다 다시 읽는다. 옆 칸과 섞인 줄은 그 칸의 글로 바꾼다."""
+    ocr_boxes = [box for _, box in blocks if box is not None]
+    W, _H = img.size
+    raw = caption_bands(img, ocr_boxes)
+    groups: list[list[tuple[int, int, int, int]]] = []
+    for band in raw:
+        placed = False
+        for group in groups:
+            if any(abs(band[0] - other[0]) < 48 and abs(band[1] - other[1]) < 80 for other in group):
+                group.append(band)
+                placed = True
+                break
+        if not placed:
+            groups.append([band])
+    bands: list[tuple[int, int, int, int]] = []
+    for group in groups:
+        overlaps = any(box_iou(band, box) >= 0.08 for band in group for box in ocr_boxes)
+        edge = any(
+            (band[0] <= W * 0.1 or band[2] >= W * 0.9) and band[3] - band[1] > (band[2] - band[0]) * 2
+            for band in group
+        )
+        if overlaps or edge:
+            bands.extend(group)
+    if not bands:
+        return blocks
+    rebuilt: list[tuple[str, tuple | None]] = []
+    for box in bands:
+        text = await _read_crop(job, img, box)
+        if len(_norm_text(text)) >= 2:
+            rebuilt.append((text, box))
+    regions = [
+        (
+            min(band[0] for band in group) - 8,
+            min(band[1] for band in group) - 8,
+            max(band[2] for band in group) + 8,
+            max(band[3] for band in group) + 8,
+        )
+        for group in groups
+        if any(band in bands for band in group)
+    ]
+    for text, box in blocks:
+        if box is None:
+            rebuilt.append((text, box))
+            continue
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        if any(rx0 <= cx <= rx1 and ry0 <= cy <= ry1 for rx0, ry0, rx1, ry1 in regions):
+            continue
+        if any(box_iou(box, band) >= 0.15 for band in bands):
+            continue
+        rebuilt.append((text, box))
+    return rebuilt or blocks
 
 
 async def read_blocks(
@@ -267,6 +377,21 @@ async def read_blocks(
     ordered = dedupe_blocks(ordered)
     if flow == "vertical":
         job.set_stage("ocr", f"세로쓰기 순서로 정렬 중 ({who}){label}", current, total)
+    if tiles:
+        job.set_stage("ocr", f"말풍선 칸을 다시 읽는 중 ({who}){label}", current, total)
+        ordered = await _reread_caption_bands(job, img, ordered)
+        ordered, flow = order_blocks(ordered, flow)
+        ordered = dedupe_blocks(ordered)
+    elif flow == "vertical":
+        job.set_stage("ocr", f"세로 칸을 다시 읽는 중 ({who}){label}", current, total)
+        reread: list[tuple[str, tuple | None]] = []
+        for text, box in ordered:
+            if box is not None and box[3] - box[1] > (box[2] - box[0]) * 1.25:
+                again = await _read_crop(job, img, box)
+                if len(_norm_text(again)) >= 2:
+                    text = _prefer_text(text, again) if _same_reading(text, again) else again
+            reread.append((text, box))
+        ordered = dedupe_blocks(reread)
     return ordered, lang
 
 
@@ -341,8 +466,25 @@ def same_scene_text(a: str, b: str) -> bool:
     return all(any(_line_similar(x, y) for y in lb) for x in la) or all(any(_line_similar(y, x) for x in la) for y in lb)
 
 
+def _stutter_of(short: str, long: str) -> bool:
+    """긴 쪽이 짧은 쪽에 같은 글자만 하나 더 끼워 넣은 읽기인지."""
+    if len(long) != len(short) + 1:
+        return False
+    for i, ch in enumerate(long):
+        if long[:i] + long[i + 1 :] != short:
+            continue
+        if (i > 0 and long[i - 1] == ch) or (i + 1 < len(long) and long[i + 1] == ch):
+            return True
+    return False
+
+
 def _prefer_text(old: str, new: str) -> str:
-    return new if len(_norm_text(new)) > len(_norm_text(old)) else old
+    no, nn = _norm_text(old), _norm_text(new)
+    if _stutter_of(no, nn):
+        return old
+    if _stutter_of(nn, no):
+        return new
+    return new if len(nn) > len(no) else old
 
 
 def _same_reading(a: str, b: str) -> bool:

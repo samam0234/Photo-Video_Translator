@@ -57,12 +57,14 @@
 - 작업은 **`feature/*` 브랜치**에서만. `develop`, `main` 은 병합 전용, 병합은 `--no-ff`.
 - **브랜치 흐름 (필수·예외 없음)**: 시작은 항상 `main` → `develop` → `feature/*` (기능 브랜치는 반드시 `develop` 에서 만든다). 병합은 반대 방향 `feature/*` → `develop` → `main`.
   - `main`, `develop` 이 아직 없으면 먼저 만든다 (`main` 기준점 커밋 → `develop`). 기능 브랜치를 `main`·다른 기능 브랜치에서 만들지 않는다.
-- 브랜치 하나 끝날 때마다 병합하지 않는다. 사용자 명시적 지시가 있을 때만 한 번에 총 병합하고, 병합 기록도 그때 작성한다.
+- 작업 파트마다 `develop` 에서 그 파트에 맞는 `feature/*` 브랜치를 만들고, 커밋도 그 브랜치에 맞게 나눈다. 서로 다른 파트(예: OCR 보정, Git 규칙 문서)를 한 브랜치나 한 커밋에 섞지 않는다.
 - 커밋 메시지: `type(scope): 한국어 요약` + 한국어 본문. type/scope 는 영어.
   - 예: `feat(ocr): 이미지 OCR 및 번역 API 연동 구현`
 - 커밋 기록: `Docs/branchs/commits/YYMMDD_HHMM_[커밋ID7]_[작성자]_[브랜치명].md` (템플릿 `Docs/branchs/commits/_template.md`)
   - 순서: 작업 커밋 → 그 커밋 ID 로 기록 파일 작성 → `docs(commits): …` 로 커밋
-- 다음은 **사용자 명시적 지시가 있을 때만**: `git push`, 병합, 파일/브랜치 삭제, 기존 파일 덮어쓰기(force). 한 번의 승인을 다른 상황에 확장하지 않는다. `push --force`, `reset --hard` 는 사실상 금지.
+- 커밋이 끝나면 사용자가 다시 말하지 않아도 나눈 브랜치를 `feature/*` → `develop` → `main` 순서로 `--no-ff` 병합한다. 병합 기록(`Docs/branchs/<브랜치>.md`)도 그때 작성한다.
+- 병합이 끝나면 `origin` 의 `develop`, `main`, 해당 `feature/*` 를 푸시한다.
+- 다음은 **사용자 명시적 지시가 있을 때만**: 파일/브랜치 삭제, 기존 파일 덮어쓰기(force). `push --force`, `reset --hard` 는 사실상 금지.
 
 ## 5. 문서 갱신 (필수·예외 없음)
 
