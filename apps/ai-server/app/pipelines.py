@@ -156,7 +156,9 @@ def _missing_prompt(found: list[str]) -> str:
         "Keep the same flow: horizontal is left-to-right then downward; "
         "vertical (Korean 세로쓰기, Japanese tategaki) is top-to-bottom, next column to the left.\n"
         "One block is one line or one column. Do not mix two columns. "
-        "Copy characters exactly and do not repeat a kana that is written once.\n"
+        "Copy characters exactly and do not repeat a kana that is written once. "
+        "Keep small kana small. Do not replace a kanji with a similar-looking one. "
+        "Japanese text uses Japanese characters only.\n"
         'If nothing is missing return {"lang": "und", "flow": "horizontal", "blocks": []}.\n'
         'JSON only: {"lang": "<ISO 639-1>", "flow": "horizontal" or "vertical", '
         '"blocks": [{"text": "...", "box_2d": [y0, x0, y1, x1]}]}\n'
@@ -224,7 +226,18 @@ COLUMN_PROMPT = (
     "If they form a horizontal line, read left to right.\n"
     "Copy every character exactly as printed. Write a kana once if it appears once. "
     "Do not add a repeated kana. Do not insert spaces between Japanese or Korean characters. "
+    "Keep small kana small: ゃゅょぁぃぅぇぉっ must stay small when the print is small. "
+    "Distinguish similar kanji by their strokes. Do not replace a kanji with a look-alike. "
+    "Japanese text uses Japanese characters only. Do not mix in Cyrillic or Latin look-alikes. "
     "Do not translate. Do not mix in letters from outside this crop.\n"
+    'Return JSON only: {"text": "..."}. If there is no text return {"text": ""}.'
+)
+
+CONFIRM_PROMPT = (
+    "Read this crop again and copy the printed characters exactly.\n"
+    "Keep small kana small. Check each kanji stroke. "
+    "Do not replace a character with a similar-looking one. "
+    "Japanese text uses Japanese characters only.\n"
     'Return JSON only: {"text": "..."}. If there is no text return {"text": ""}.'
 )
 
@@ -249,20 +262,23 @@ async def _read_crop(job: Job, img: Image.Image, box: tuple[int, int, int, int])
     x0, y0, x1, y1 = box
     crop = img.crop((max(0, x0 - 8), max(0, y0 - 8), min(W, x1 + 8), min(H, y1 + 8)))
     short = min(crop.size)
-    if short < 96:
-        scale = max(2, (96 + short - 1) // short)
+    if short < 160:
+        scale = max(2, (160 + short - 1) // short)
         crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
     data = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop)], role="recognizer")
-    text = normalize_ocr_line(str(data.get("text") or ""))
-    if text and all(ord(ch) > 127 or ch.isspace() for ch in text):
-        text = text.replace(" ", "")
+    text = _clean_crop_text(str(data.get("text") or ""))
     if _odd_ocr(text):
-        again = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop)], role="recognizer")
-        retry = normalize_ocr_line(str(again.get("text") or ""))
-        if retry and all(ord(ch) > 127 or ch.isspace() for ch in retry):
-            retry = retry.replace(" ", "")
+        again = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop)], role="recognizer")
+        retry = _clean_crop_text(str(again.get("text") or ""))
         if retry and not _odd_ocr(retry):
             text = retry
+    return text
+
+
+def _clean_crop_text(text: str) -> str:
+    text = normalize_ocr_line(text)
+    if text and all(ord(ch) > 127 or ch.isspace() for ch in text):
+        text = text.replace(" ", "")
     return text
 
 
@@ -298,7 +314,24 @@ async def _reread_caption_bands(
         return blocks
     rebuilt: list[tuple[str, tuple | None]] = []
     for box in bands:
-        text = await _read_crop(job, img, box)
+        crop_text = await _read_crop(job, img, box)
+        if len(_norm_text(crop_text)) < 2:
+            continue
+        confirm = await _confirm_crop(job, img, box)
+        votes = [crop_text]
+        if confirm:
+            votes.append(confirm)
+        if confirm and _norm_text(confirm) != _norm_text(crop_text):
+            third = await _confirm_crop(job, img, box)
+            if third:
+                votes.append(third)
+        crop_vote = _choose_reading(votes)
+        if _doubled_kana(crop_vote):
+            again = await _confirm_crop(job, img, box)
+            if again and not _doubled_kana(again) and _close_reading(crop_vote, again):
+                crop_vote = again
+        priors = _band_priors(blocks, box, crop_vote) + _page_priors(blocks, crop_vote)
+        text = _merge_spelling(priors, crop_vote)
         if len(_norm_text(text)) >= 2:
             rebuilt.append((text, box))
     regions = [
@@ -319,6 +352,8 @@ async def _reread_caption_bands(
         if any(rx0 <= cx <= rx1 and ry0 <= cy <= ry1 for rx0, ry0, rx1, ry1 in regions):
             continue
         if any(box_iou(box, band) >= 0.15 for band in bands):
+            continue
+        if any(_same_reading(text, kept) for kept, _ in rebuilt):
             continue
         rebuilt.append((text, box))
     return rebuilt or blocks
@@ -389,7 +424,7 @@ async def read_blocks(
             if box is not None and box[3] - box[1] > (box[2] - box[0]) * 1.25:
                 again = await _read_crop(job, img, box)
                 if len(_norm_text(again)) >= 2:
-                    text = _prefer_text(text, again) if _same_reading(text, again) else again
+                    text = _choose_reading([text, again])
             reread.append((text, box))
         ordered = dedupe_blocks(reread)
     return ordered, lang
@@ -476,6 +511,163 @@ def _stutter_of(short: str, long: str) -> bool:
         if (i > 0 and long[i - 1] == ch) or (i + 1 < len(long) and long[i + 1] == ch):
             return True
     return False
+
+
+_SMALL_KANA = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ"
+_FOLD_SMALL = str.maketrans(_SMALL_KANA, "あいうえおつやゆよわアイウエオツヤユヨワ")
+
+
+def _fold_small(text: str) -> str:
+    return _norm_text(text).translate(_FOLD_SMALL)
+
+
+def _small_kana_count(text: str) -> int:
+    return sum(ch in _SMALL_KANA for ch in text)
+
+
+def _readings_disagree(candidates: list[str]) -> bool:
+    norms = {_norm_text(text) for text in candidates if len(_norm_text(text)) >= 2}
+    return len(norms) >= 2
+
+
+def _band_priors(
+    blocks: list[tuple[str, tuple | None]],
+    band: tuple[int, int, int, int],
+    crop_text: str,
+) -> list[str]:
+    """같은 칸의 첫 읽기만 후보로 둔다. 옆 칸까지 걸친 긴 줄은 넣지 않는다."""
+    priors: list[str] = []
+    band_w = max(1, band[2] - band[0])
+    for text, box in blocks:
+        if not text or box is None:
+            continue
+        overlap = max(0, min(box[2], band[2]) - max(box[0], band[0]))
+        if overlap <= 0:
+            continue
+        wide = (box[2] - box[0]) > band_w * 1.8
+        cx = (box[0] + box[2]) / 2
+        spatial = (not wide) and (band[0] - 6 <= cx <= band[2] + 6 or overlap / band_w >= 0.55)
+        if spatial or (crop_text and _close_reading(text, crop_text) and overlap / band_w >= 0.45):
+            priors.append(text)
+    norms = {_norm_text(text) for text in priors}
+    if len(norms) >= 3:
+        return []
+    return priors
+
+
+def _page_priors(blocks: list[tuple[str, tuple | None]], crop_vote: str) -> list[str]:
+    """칸 다시 읽기가 짧거나 비슷하면, 화면 첫 읽기에서 같은 줄 하나만 가져온다."""
+    hits: list[str] = []
+    crop_fold = _fold_small(crop_vote)
+    for text, _box in blocks:
+        if not text or not crop_vote:
+            continue
+        text_fold = _fold_small(text)
+        suffix = len(crop_fold) >= 3 and text_fold.endswith(crop_fold) and len(text_fold) >= len(crop_fold) + 2
+        if _close_reading(text, crop_vote) or suffix:
+            hits.append(text)
+    uniq = []
+    seen = set()
+    for text in hits:
+        key = _norm_text(text)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(text)
+    return uniq if len(uniq) == 1 else []
+
+
+def _close_reading(a: str, b: str) -> bool:
+    """같은 칸을 조금 다르게 읽은 것인지. 작은 가나를 큰 가나로 읽은 경우도 포함한다."""
+    if _same_reading(a, b):
+        return True
+    fa, fb = _fold_small(a), _fold_small(b)
+    if not fa or not fb:
+        return False
+    if fa == fb:
+        return True
+    short, long = (fa, fb) if len(fa) <= len(fb) else (fb, fa)
+    if len(short) >= 3 and long.endswith(short):
+        return True
+    return min(len(fa), len(fb)) >= 4 and SequenceMatcher(None, fa, fb).ratio() >= 0.85
+
+
+def _doubled_kana(text: str) -> bool:
+    prev = ""
+    for ch in _norm_text(text):
+        if ch == prev and "\u3040" <= ch <= "\u309f":
+            return True
+        prev = ch
+    return False
+
+
+def _merge_spelling(priors: list[str], crop_vote: str) -> str:
+    """칸의 글은 다시 읽은 결과를 쓴다. 첫 읽기는 작은 가나·빠진 앞글자·다른 문자 체계만 보완한다."""
+    matched = [text for text in priors if _close_reading(text, crop_vote)]
+    if not matched:
+        return crop_vote
+    prior = _choose_reading(matched)
+    if _odd_ocr(crop_vote) and not _odd_ocr(prior):
+        return prior
+    if _doubled_kana(crop_vote) and not _doubled_kana(prior) and _close_reading(prior, crop_vote):
+        return prior
+    crop_fold = _fold_small(crop_vote)
+    prior_fold = _fold_small(prior)
+    if len(crop_fold) >= 3 and prior_fold.endswith(crop_fold) and len(prior_fold) >= len(crop_fold) + 2:
+        if _small_kana_count(prior) >= _small_kana_count(crop_vote):
+            return prior
+    if _small_kana_count(prior) > _small_kana_count(crop_vote) and _close_reading(prior, crop_vote):
+        return prior
+    return crop_vote
+
+
+def _choose_reading(candidates: list[str]) -> str:
+    """여러 읽기 중 다른 문자 체계가 없고, 다수가 같으며, 작은 가나를 살린 쪽을 고른다.
+
+    특정 단어를 사전으로 바꾸지 않는다.
+    """
+    pool: list[str] = []
+    for raw in candidates:
+        text = _clean_crop_text(raw)
+        if len(_norm_text(text)) >= 2:
+            pool.append(text)
+    if not pool:
+        return ""
+    clean = [text for text in pool if not _odd_ocr(text)]
+    pool = clean or pool
+    kept = [
+        text
+        for text in pool
+        if not any(_stutter_of(_norm_text(other), _norm_text(text)) for other in pool)
+    ]
+    pool = kept or pool
+    counts: dict[str, int] = {}
+    for text in pool:
+        key = _norm_text(text)
+        counts[key] = counts.get(key, 0) + 1
+
+    def rank(text: str) -> tuple:
+        key = _norm_text(text)
+        folded = _fold_small(text)
+        small = _small_kana_count(text) if any(_fold_small(other) == folded for other in pool) else 0
+        sim = sum(SequenceMatcher(None, key, _norm_text(other)).ratio() for other in pool)
+        return (counts[key], small, sim, -len(key))
+
+    winner = max(pool, key=rank)
+    folded = _fold_small(winner)
+    mates = [text for text in pool if _fold_small(text) == folded]
+    return max(mates, key=lambda text: (_small_kana_count(text), counts[_norm_text(text)]))
+
+
+async def _confirm_crop(job: Job, img: Image.Image, box: tuple[int, int, int, int]) -> str:
+    W, H = img.size
+    x0, y0, x1, y1 = box
+    crop = img.crop((max(0, x0 - 8), max(0, y0 - 8), min(W, x1 + 8), min(H, y1 + 8)))
+    short = min(crop.size)
+    if short < 160:
+        scale = max(2, (160 + short - 1) // short)
+        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+    data = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop)], role="recognizer")
+    return _clean_crop_text(str(data.get("text") or ""))
 
 
 def _prefer_text(old: str, new: str) -> str:
