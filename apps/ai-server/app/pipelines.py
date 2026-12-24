@@ -166,9 +166,9 @@ def _missing_prompt(found: list[str]) -> str:
     )
 
 
-def _png_of(img: Image.Image) -> bytes:
+def _png_of(img: Image.Image, max_side: int = 1536) -> bytes:
     send = img.copy()
-    send.thumbnail((1536, 1536))
+    send.thumbnail((max_side, max_side))
     buf = io.BytesIO()
     send.save(buf, "PNG")  # JPEG 로 보내면 좌표가 크게 틀리는 경우가 확인됨 → PNG 사용
     return buf.getvalue()
@@ -177,7 +177,7 @@ def _png_of(img: Image.Image) -> bytes:
 def _blocks_from(data: dict, origin: tuple[int, int, int, int]) -> list[tuple[str, tuple[int, int, int, int] | None]]:
     parsed: list[tuple[str, tuple[int, int, int, int] | None]] = []
     for block in data.get("blocks") or []:
-        text = normalize_ocr_line(str(block.get("text", "")))
+        text = _clean_crop_text(str(block.get("text", "")))
         if not text:
             continue
         parsed.append((text, map_box(block.get("box_2d"), origin)))
@@ -264,11 +264,11 @@ async def _read_crop(job: Job, img: Image.Image, box: tuple[int, int, int, int])
     short = min(crop.size)
     if short < 160:
         scale = max(2, (160 + short - 1) // short)
-        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
-    data = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop)], role="recognizer")
+        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.BICUBIC)
+    data = await engine.chat_json(job, COLUMN_PROMPT, media=[_png_of(crop, 2048)], role="recognizer")
     text = _clean_crop_text(str(data.get("text") or ""))
     if _odd_ocr(text):
-        again = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop)], role="recognizer")
+        again = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop, 2048)], role="recognizer")
         retry = _clean_crop_text(str(again.get("text") or ""))
         if retry and not _odd_ocr(retry):
             text = retry
@@ -326,13 +326,39 @@ async def _reread_caption_bands(
             if third:
                 votes.append(third)
         crop_vote = _choose_reading(votes)
+        crop_vote = _prefer_against_first(votes, blocks, crop_vote)
         if _doubled_kana(crop_vote):
             again = await _confirm_crop(job, img, box)
             if again and not _doubled_kana(again) and _close_reading(crop_vote, again):
                 crop_vote = again
         priors = _band_priors(blocks, box, crop_vote) + _page_priors(blocks, crop_vote)
         text = _merge_spelling(priors, crop_vote)
-        if len(_norm_text(text)) >= 2:
+        if _odd_ocr(text):
+            clean_votes = [vote for vote in votes if vote and not _odd_ocr(vote)]
+            if clean_votes:
+                text = _choose_reading(clean_votes)
+            else:
+                clean_priors = [prior for prior in priors if prior and not _odd_ocr(prior)]
+                if clean_priors:
+                    text = _choose_reading(clean_priors)
+        text = _unstutter_from_first(text, blocks)
+        if _too_short_for_column(text, box):
+            again = await _confirm_crop(job, img, box)
+            if again and len(_norm_text(again)) > len(_norm_text(text)):
+                text = _merge_spelling(priors + [text], again)
+        if _odd_ocr(text):
+            retry = await _read_crop(job, img, box)
+            if retry and not _odd_ocr(retry):
+                text = retry
+            else:
+                boxed = [
+                    _clean_crop_text(prior)
+                    for prior, prior_box in blocks
+                    if prior_box == box and prior and not _odd_ocr(prior)
+                ]
+                if boxed:
+                    text = _choose_reading(boxed)
+        if text and not _odd_ocr(text) and len(_norm_text(text)) >= 2:
             rebuilt.append((text, box))
     regions = [
         (
@@ -569,11 +595,23 @@ def _page_priors(blocks: list[tuple[str, tuple | None]], crop_vote: str) -> list
     uniq = []
     seen = set()
     for text in hits:
-        key = _norm_text(text)
-        if key not in seen:
+        cleaned = _clean_crop_text(text)
+        key = _norm_text(cleaned)
+        if key and key not in seen:
             seen.add(key)
-            uniq.append(text)
-    return uniq if len(uniq) == 1 else []
+            uniq.append(cleaned)
+    if len(uniq) <= 1:
+        return uniq
+    ranked = sorted(
+        uniq,
+        key=lambda text: SequenceMatcher(None, _fold_small(text), _fold_small(crop_vote)).ratio(),
+        reverse=True,
+    )
+    best = SequenceMatcher(None, _fold_small(ranked[0]), _fold_small(crop_vote)).ratio()
+    second = SequenceMatcher(None, _fold_small(ranked[1]), _fold_small(crop_vote)).ratio()
+    if best >= 0.84 and best - second >= 0.04:
+        return [ranked[0]]
+    return []
 
 
 def _close_reading(a: str, b: str) -> bool:
@@ -591,13 +629,89 @@ def _close_reading(a: str, b: str) -> bool:
     return min(len(fa), len(fb)) >= 4 and SequenceMatcher(None, fa, fb).ratio() >= 0.85
 
 
+def _unstutter_from_first(text: str, blocks: list[tuple[str, tuple | None]]) -> str:
+    """다시 읽기에만 같은 가나가 하나 더 있으면, 첫 읽기에 있는 짧은 형태를 쓴다."""
+    cleaned = _clean_crop_text(text)
+    norm = _norm_text(cleaned)
+    for i, ch in enumerate(norm):
+        if not ((i and norm[i - 1] == ch) or (i + 1 < len(norm) and norm[i + 1] == ch)):
+            continue
+        shorter = norm[:i] + norm[i + 1 :]
+        if len(shorter) < 3:
+            continue
+        for prior, _box in blocks:
+            if shorter and shorter in _norm_text(_clean_crop_text(prior)):
+                tail = cleaned[len(cleaned.rstrip("…・.。:：")) :]
+                return shorter + tail
+    return cleaned
+
+
+def _too_short_for_column(text: str, box: tuple[int, int, int, int]) -> bool:
+    """세로 칸 높이에 비해 읽은 글자가 너무 적으면 앞글자가 빠진 것으로 본다."""
+    width, height = box[2] - box[0], box[3] - box[1]
+    if height <= width * 1.25:
+        return False
+    expect = max(3, int(height / max(12, width * 1.15)))
+    return len(_norm_text(text)) + 2 < expect
+
+
 def _doubled_kana(text: str) -> bool:
     prev = ""
     for ch in _norm_text(text):
-        if ch == prev and "\u3040" <= ch <= "\u309f":
+        if ch == prev and ("\u3040" <= ch <= "\u30ff"):
             return True
         prev = ch
     return False
+
+
+def _missing_affix(short: str, long: str) -> bool:
+    """짧은 쪽이 긴 쪽에서 앞이나 뒤 글자만 빠진 읽기인지."""
+    sf, lf = _fold_small(short), _fold_small(long)
+    if len(sf) < 3 or not (1 <= len(lf) - len(sf) <= 3):
+        return False
+    return lf.startswith(sf) or lf.endswith(sf)
+
+
+def _is_subsequence(short: str, long: str) -> bool:
+    if not short or len(short) > len(long):
+        return False
+    i = 0
+    for ch in long:
+        if ch == short[i]:
+            i += 1
+            if i == len(short):
+                return True
+    return False
+
+
+def _prefer_against_first(
+    votes: list[str],
+    blocks: list[tuple[str, tuple | None]],
+    current: str,
+) -> str:
+    """다시 읽기끼리 다르면, 글자가 덜 빠지고 첫 읽기에 더 가까운 쪽을 고른다."""
+    pool = [_clean_crop_text(text) for text in votes if len(_norm_text(text)) >= 2]
+    if not pool:
+        return current
+    complete = current
+    for text in pool:
+        if _missing_affix(complete, text) and not _odd_ocr(text):
+            complete = text
+    firsts = [_clean_crop_text(text) for text, _ in blocks if text]
+    scored: list[tuple[float, str]] = []
+    for text in pool:
+        best = 0.0
+        for prior in firsts:
+            if _close_reading(prior, text) or _close_reading(prior, complete):
+                best = max(best, SequenceMatcher(None, _fold_small(prior), _fold_small(text)).ratio())
+        scored.append((best, text))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if scored and scored[0][0] >= 0.84:
+        candidate = scored[0][1]
+        if _missing_affix(candidate, complete):
+            return complete
+        return candidate
+    return complete
 
 
 def _merge_spelling(priors: list[str], crop_vote: str) -> str:
@@ -616,8 +730,46 @@ def _merge_spelling(priors: list[str], crop_vote: str) -> str:
         if _small_kana_count(prior) >= _small_kana_count(crop_vote):
             return prior
     if _small_kana_count(prior) > _small_kana_count(crop_vote) and _close_reading(prior, crop_vote):
+        filled = _fill_missing(prior, crop_vote)
+        if _small_kana_count(filled) >= _small_kana_count(prior):
+            return filled
         return prior
+    filled = _fill_missing(prior, crop_vote)
+    if filled != crop_vote:
+        return filled
     return crop_vote
+
+
+def _fill_missing(prior: str, crop: str) -> str:
+    """첫 읽기에만 있는 빠진 글자는 채우고, 서로 다른 글자는 칸을 다시 읽은 쪽을 남긴다."""
+    prior_c = _clean_crop_text(prior)
+    crop_c = _clean_crop_text(crop)
+    if not crop_c or not prior_c:
+        return crop_c
+    if _doubled_kana(prior_c) and not _doubled_kana(crop_c):
+        return crop_c
+    out: list[str] = []
+    inserted = 0
+    replaced = 0
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, crop_c, prior_c).get_opcodes():
+        if tag == "equal":
+            out.append(crop_c[i1:i2])
+        elif tag == "insert":
+            inserted += j2 - j1
+            out.append(prior_c[j1:j2])
+        elif tag == "replace":
+            replaced += max(i2 - i1, j2 - j1)
+            crop_part, prior_part = crop_c[i1:i2], prior_c[j1:j2]
+            if _fold_small(crop_part) == _fold_small(prior_part) and _small_kana_count(prior_part) > _small_kana_count(crop_part):
+                out.append(prior_part)
+            else:
+                out.append(crop_part)
+        else:
+            out.append(crop_c[i1:i2])
+    filled = "".join(out)
+    if inserted == 0 or inserted > 4 or replaced > 3 or _doubled_kana(filled):
+        return crop_c
+    return filled
 
 
 def _choose_reading(candidates: list[str]) -> str:
@@ -653,6 +805,9 @@ def _choose_reading(candidates: list[str]) -> str:
         return (counts[key], small, sim, -len(key))
 
     winner = max(pool, key=rank)
+    for text in pool:
+        if _missing_affix(winner, text) and not _odd_ocr(text):
+            winner = text
     folded = _fold_small(winner)
     mates = [text for text in pool if _fold_small(text) == folded]
     return max(mates, key=lambda text: (_small_kana_count(text), counts[_norm_text(text)]))
@@ -665,8 +820,8 @@ async def _confirm_crop(job: Job, img: Image.Image, box: tuple[int, int, int, in
     short = min(crop.size)
     if short < 160:
         scale = max(2, (160 + short - 1) // short)
-        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
-    data = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop)], role="recognizer")
+        crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.BICUBIC)
+    data = await engine.chat_json(job, CONFIRM_PROMPT, media=[_png_of(crop, 2048)], role="recognizer")
     return _clean_crop_text(str(data.get("text") or ""))
 
 
