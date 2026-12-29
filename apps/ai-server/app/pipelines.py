@@ -13,7 +13,7 @@ from . import media
 from .config import settings
 from .jobs import Job
 from .langs import font_for, lang_name
-from . import engine
+from . import column_view, engine, ocr_consensus
 from .render import TextBox, caption_bands, fit_text_box, render_translated
 from .translate import normalize_ocr_line, translate_texts
 from .writing_flow import flow_hint, order_blocks
@@ -307,10 +307,150 @@ def _clean_crop_text(text: str) -> str:
     return text
 
 
+ROW_PROMPT = (
+    "This image shows one line of printed text. Transcribe it exactly, character by character, "
+    "from left to right. Keep small kana small. Check each kanji stroke. Do not translate.\n"
+    'Return JSON only: {"text": "..."}. If there is no text return {"text": ""}.'
+)
+
+# 같은 칸을 서로 다른 크기·간격·지시로 읽어 독립된 후보를 모은다. (글자 크기, 간격, 줄당 글자 수, 지시)
+_ROW_VIEWS = (
+    (64, 1.15, 0, COLUMN_PROMPT),
+    (72, 1.1, 0, CONFIRM_PROMPT),
+    (48, 1.25, 0, CONFIRM_PROMPT),
+    (80, 1.2, 0, ROW_PROMPT),
+    (56, 1.3, 8, COLUMN_PROMPT),
+)
+_GROUP_VIEWS = ((72, 1.25), (56, 1.2))
+
+
+def _group_prompt(n: int) -> str:
+    return (
+        f"This image has exactly {n} separate lines of printed text. "
+        "Transcribe each line exactly, from the top line to the bottom line. Never join two lines. "
+        "Keep small kana small. Do not translate.\n"
+        f'Return JSON only: {{"lines": ["..."]}} with exactly {n} strings.'
+    )
+
+
+def _usable(text: str, column: column_view.Column) -> str:
+    """그림의 글자 수와 크게 다르거나 다른 문자 체계가 섞인 후보는 버린다."""
+    text = ocr_consensus.tidy(text)
+    n = len(ocr_consensus.body(text))
+    if n < 2 or _odd_ocr(ocr_consensus.body(text)) or not ocr_consensus.is_cjk(text):
+        return ""
+    glyphs = len(column.glyphs)
+    return text if glyphs * 0.6 - 1 <= n <= glyphs * 1.4 + 1 else ""
+
+
+async def _ask_view(job: Job, view: Image.Image, prompt: str) -> str:
+    data = await engine.chat_json(job, prompt, media=[_png_of(view, 2048)], role="recognizer")
+    return str(data.get("text") or "") if isinstance(data, dict) else ""
+
+
+async def _group_readings(job: Job, columns: list[column_view.Column]) -> list[list[str]]:
+    """같은 말풍선의 칸을 함께 보여 주고 칸마다 후보를 받는다. 줄 수가 다르면 버린다."""
+    found: list[list[str]] = [[] for _ in columns]
+    if not 2 <= len(columns) <= 6 or any(len(c.glyphs) > 24 for c in columns):
+        return found
+    for target, gap in _GROUP_VIEWS:
+        view = column_view.group_view(columns, target, gap)
+        data = await engine.chat_json(job, _group_prompt(len(columns)), media=[_png_of(view, 2048)], role="recognizer")
+        lines = data.get("lines") if isinstance(data, dict) else None
+        if not isinstance(lines, list) or len(lines) != len(columns):
+            continue
+        for i, (line, column) in enumerate(zip(lines, columns)):
+            text = _usable(str(line), column)
+            if text:
+                found[i].append(text)
+    return found
+
+
+def _first_readings(firsts: list[str], agreed: str) -> list[ocr_consensus.Cand]:
+    """화면 첫 읽기 중 이 칸과 같은 줄로 보이는 후보. 같은 글은 한 번만 센다."""
+    seen: set[str] = set()
+    out: list[ocr_consensus.Cand] = []
+    for raw in firsts:
+        text = ocr_consensus.tidy(raw)
+        key = ocr_consensus.core(text)
+        if key in seen or _odd_ocr(ocr_consensus.body(text)):
+            continue
+        seen.add(key)
+        if ocr_consensus.similarity(text, agreed) >= 0.6:
+            out.append((text, 0.75 if _doubled_kana(text) else 1.5))
+    return out[:3]
+
+
+async def _consensus_column(
+    job: Job,
+    column: column_view.Column,
+    context: list[str],
+    firsts: list[str],
+) -> str:
+    """여러 그림에서 읽은 실제 후보를 글자별로 비교해 한 칸의 글을 정한다. 후보가 모자라면 빈 글."""
+    cands: list[ocr_consensus.Cand] = []
+    for i, (target, gap, per_row, prompt) in enumerate(_ROW_VIEWS):
+        if i == 3 and len(cands) == 3 and len({ocr_consensus.core(t) for t, _ in cands}) == 1:
+            key = ocr_consensus.core(cands[0][0])
+            if all(ocr_consensus.core(t) == key for t in context):
+                break
+        text = _usable(await _ask_view(job, column_view.sideways_view(column, target, gap, per_row), prompt), column)
+        if text:
+            cands.append((text, 1.0))
+    if len(cands) < 2:
+        return ""
+    agreed, _ = ocr_consensus.consensus(cands)
+    # 후보끼리 서로 다르면 글자를 잘못 나눈 것으로 보고 기존 방식으로 읽는다
+    if sum(ocr_consensus.similarity(t, agreed) >= 0.7 for t, _ in cands) < 2:
+        return ""
+    # 함께 읽은 후보는 순서가 어긋날 수 있어 이 칸과 비슷할 때만 쓴다
+    cands += [(t, 1.5) for t in context if ocr_consensus.similarity(t, agreed) >= 0.6]
+    agreed, _ = ocr_consensus.consensus(cands)
+    priors = _first_readings(firsts, agreed)
+    cands += priors
+    if len({ocr_consensus.core(t) for t, _ in cands}) > 1:
+        upright = _usable(await _ask_view(job, column_view.upright_view(column), CONFIRM_PROMPT), column)
+        if upright:
+            cands.append((upright, 0.75))
+    agreed, disputed = ocr_consensus.consensus(cands)
+    if disputed:
+        options = ocr_consensus.variants(agreed, disputed, cands)
+        if len(options) > 1:
+            picked = await _ask_view(job, column_view.sideways_view(column, 64, 1.2), _choice_prompt(options))
+            picked = ocr_consensus.tidy(picked)
+            if ocr_consensus.core(picked) in {ocr_consensus.core(o) for o in options}:
+                agreed = ocr_consensus.adopt(agreed, picked, disputed)
+    return ocr_consensus.fit_small_kana(
+        agreed, column_view.offset_glyphs(column), [g.turned for g in column.glyphs]
+    )
+
+
+async def _consensus_bands(
+    job: Job,
+    img: Image.Image,
+    groups: list[list[tuple[int, int, int, int]]],
+    firsts: list[str],
+) -> dict[tuple[int, int, int, int], str]:
+    if not any(ocr_consensus.is_cjk(t) for t in firsts):
+        return {}
+    done: dict[tuple[int, int, int, int], str] = {}
+    for group in groups:
+        ordered = sorted(group, key=lambda b: -b[0])
+        cols = [(b, await asyncio.to_thread(column_view.read_column, img, b)) for b in ordered]
+        cols = [(b, c) for b, c in cols if c is not None]
+        context = await _group_readings(job, [c for _, c in cols])
+        for (box, column), ctx in zip(cols, context):
+            text = await _consensus_column(job, column, ctx, firsts)
+            if text:
+                done[box] = text
+    return done
+
+
 async def _reread_caption_bands(
     job: Job,
     img: Image.Image,
     blocks: list[tuple[str, tuple | None]],
+    firsts: list[str] | None = None,
 ) -> list[tuple[str, tuple | None]]:
     """말풍선·화면 끝 자막은 칸마다 다시 읽는다. 옆 칸과 섞인 줄은 그 칸의 글로 바꾼다."""
     ocr_boxes = [box for _, box in blocks if box is not None]
@@ -338,7 +478,13 @@ async def _reread_caption_bands(
     if not bands:
         return blocks
     rebuilt: list[tuple[str, tuple | None]] = []
+    agreed_bands = await _consensus_bands(
+        job, img, [g for g in groups if g[0] in bands], firsts or [text for text, _ in blocks]
+    )
     for box in bands:
+        if box in agreed_bands:
+            rebuilt.append((agreed_bands[box], box))
+            continue
         crop_text = await _read_crop(job, img, box)
         if len(_norm_text(crop_text)) < 2:
             continue
@@ -443,6 +589,7 @@ async def read_blocks(
     reread 가 꺼져 있고 첫 읽기에서 글자가 없으면 다시 읽지 않는다. 영상 빈 화면용이다.
     """
     kept: list[tuple[str, tuple | None]] = []
+    firsts: list[str] = []  # 상자가 겹쳐 버려진 읽기도 칸 비교 후보로 남긴다
     hints: list[str] = []
     lang = "und"
     origins = ocr_views(img.size) if tiles else [(0, 0, img.size[0], img.size[1])]
@@ -458,7 +605,9 @@ async def read_blocks(
         hint = flow_hint(data)
         if hint:
             hints.append(hint)
-        _absorb(img, kept, _blocks_from(data, origin))
+        scanned = _blocks_from(data, origin)
+        firsts += [text for text, _ in scanned]
+        _absorb(img, kept, scanned)
         if index == 0 and (reread or kept):
             job.set_stage("ocr", f"빠뜨린 글자를 다시 읽는 중 ({who}){label}", current, total)
             again = await _scan(job, img, origin, _missing_prompt([text for text, _ in kept]))
@@ -466,6 +615,7 @@ async def read_blocks(
             if lang in ("", "und") and detected not in ("", "und"):
                 lang = detected
             extra = _blocks_from(again, origin)
+            firsts += [text for text, _ in extra]
             if kept:
                 extra = [(text, box) for text, box in extra if box is not None]
             again_hint = flow_hint(again)
@@ -484,7 +634,7 @@ async def read_blocks(
         job.set_stage("ocr", f"세로쓰기 순서로 정렬 중 ({who}){label}", current, total)
     if tiles:
         job.set_stage("ocr", f"말풍선 칸을 다시 읽는 중 ({who}){label}", current, total)
-        ordered = await _reread_caption_bands(job, img, ordered)
+        ordered = await _reread_caption_bands(job, img, ordered, firsts)
         ordered, flow = order_blocks(ordered, flow)
         ordered = dedupe_blocks(ordered)
     elif flow == "vertical":
